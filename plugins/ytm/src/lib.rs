@@ -1977,30 +1977,58 @@ fn merge_candidates(
     let mut out = Vec::with_capacity(limit);
     let mut seen: Vec<String> = Vec::with_capacity(limit);
 
-    let mut push_dedup = |cand: TrackCandidate| {
-        if out.len() >= limit || seen.iter().any(|id| id == &cand.provider_id) {
-            return;
-        }
-        seen.push(cand.provider_id.clone());
-        out.push(cand);
-    };
-
-    // Plausible fallback candidates first so they are never evicted by the `limit` cap.
-    let mut fallback_rest = Vec::new();
+    // Separate fallback hits (plausible or official clip) from remaining fallback candidates, then
+    // round-robin interleave `[fallback_hits, primary, fallback_rest...]` so the plugin never
+    // performs host-level matching eviction that crowds out primary or fallback candidates before
+    // `limit` (CONTRACT.md §3).
+    let mut fallback_hits = Vec::new();
+    let mut fallback_rest_batches = Vec::with_capacity(fallback_batches.len());
     for batch in fallback_batches {
+        let mut rest = Vec::new();
         for cand in batch {
             if is_candidate_plausible_target(target, &cand) || is_official_clip(target, &cand) {
-                push_dedup(cand);
+                fallback_hits.push(cand);
             } else {
-                fallback_rest.push(cand);
+                rest.push(cand);
             }
         }
+        if !rest.is_empty() {
+            fallback_rest_batches.push(rest);
+        }
     }
-    for cand in fallback_rest {
-        push_dedup(cand);
+
+    let mut streams: Vec<std::vec::IntoIter<TrackCandidate>> = Vec::new();
+    if !fallback_hits.is_empty() {
+        streams.push(fallback_hits.into_iter());
     }
-    for cand in primary {
-        push_dedup(cand);
+    if !primary.is_empty() {
+        streams.push(primary.into_iter());
+    }
+    for rest in fallback_rest_batches {
+        streams.push(rest.into_iter());
+    }
+
+    while out.len() < limit && !streams.is_empty() {
+        let mut active = Vec::with_capacity(streams.len());
+        for mut iter in streams {
+            if out.len() >= limit {
+                break;
+            }
+            let mut pushed = false;
+            for cand in iter.by_ref() {
+                if seen.iter().any(|id| id == &cand.provider_id) {
+                    continue;
+                }
+                seen.push(cand.provider_id.clone());
+                out.push(cand);
+                pushed = true;
+                break;
+            }
+            if pushed {
+                active.push(iter);
+            }
+        }
+        streams = active;
     }
 
     out
@@ -2076,6 +2104,7 @@ where
                 .map(|_| (video_spec, SearchKind::Videos, SEARCH_SHELF_LIMIT)),
         );
     let mut fallback_batches: Vec<Vec<TrackCandidate>> = Vec::new();
+    let mut fallback_error: Option<ContractError> = None;
     for (spec, kind, search_limit) in fallbacks {
         match search_fn(&spec.query, search_limit, Some(spec.hl), spec.gl, kind) {
             Ok(mut batch) => {
@@ -2098,14 +2127,23 @@ where
                 }
                 break;
             }
-            Err(_) => {
-                // Transient/malformed fallback error: keep any already-fetched candidates.
+            Err(e) => {
+                // Keep any already-fetched candidates, but never mask a malformed/transient
+                // fallback failure as an empty success (CONTRACT.md §4).
+                if fallback_error.is_none() {
+                    fallback_error = Some(e);
+                }
                 continue;
             }
         }
     }
 
     let merged = merge_candidates(&target, primary_cands, fallback_batches, limit);
+    if merged.is_empty() {
+        if let Some(err) = fallback_error {
+            return Err(err);
+        }
+    }
     Ok(CandidatesOutput { candidates: merged })
 }
 
@@ -2228,6 +2266,73 @@ fn handle_warm_up(_input: WarmUpInput) -> Result<WarmUpOutput, ContractError> {
     })
 }
 
+struct MethodHandlers {
+    candidates: fn(CandidatesInput) -> Result<CandidatesOutput, ContractError>,
+    resolve: fn(ResolveInput) -> Result<ResolveOutput, ContractError>,
+    lyrics_search: fn(LyricsSearchInput) -> Result<LyricsSearchOutput, ContractError>,
+    search: fn(SearchInput) -> Result<SearchOutput, ContractError>,
+    warm_up: fn(WarmUpInput) -> Result<WarmUpOutput, ContractError>,
+    catalog_home: fn(
+        vehicoule_contract::CatalogHomeInput,
+    ) -> Result<vehicoule_contract::CatalogHomeOutput, ContractError>,
+    catalog_album: fn(
+        vehicoule_contract::CatalogAlbumInput,
+    ) -> Result<vehicoule_contract::CatalogAlbumOutput, ContractError>,
+    catalog_artist: fn(
+        vehicoule_contract::CatalogArtistInput,
+    ) -> Result<vehicoule_contract::CatalogArtistOutput, ContractError>,
+    catalog_playlist: fn(
+        vehicoule_contract::CatalogPlaylistInput,
+    ) -> Result<vehicoule_contract::CatalogPlaylistOutput, ContractError>,
+}
+
+const PROD_HANDLERS: MethodHandlers = MethodHandlers {
+    candidates: handle_candidates,
+    resolve: handle_resolve,
+    lyrics_search: handle_lyrics_search,
+    search: handle_search,
+    warm_up: handle_warm_up,
+    catalog_home: catalog::handle_catalog_home,
+    catalog_album: catalog::handle_catalog_album,
+    catalog_artist: catalog::handle_catalog_artist,
+    catalog_playlist: catalog::handle_catalog_playlist,
+};
+
+fn supports_catalog(version: &str) -> bool {
+    version
+        .split_once('.')
+        .and_then(|(maj, min)| Some((maj.parse::<u32>().ok()?, min.parse::<u32>().ok()?)))
+        .is_some_and(|(maj, min)| maj == 1 && min >= 1)
+}
+
+/// Single dispatch and wire-version gate shared by `vehicoule_invoke` and unit tests.
+fn invoke_with_handlers(input: &[u8], handlers: &MethodHandlers) -> String {
+    dispatch_minor(input, 1, |version, method, params| match method {
+        "manifest" => ok_raw_json(version, MANIFEST_JSON),
+        "candidates" => respond(version, method, params, handlers.candidates),
+        "resolve" => respond(version, method, params, handlers.resolve),
+        "lyricsSearch" => respond(version, method, params, handlers.lyrics_search),
+        "search" => respond(version, method, params, handlers.search),
+        "warmUp" => respond(version, method, params, handlers.warm_up),
+        "catalogHome" | "catalogAlbum" | "catalogArtist" | "catalogPlaylist"
+            if !supports_catalog(version) =>
+        {
+            err_json(
+                version,
+                ContractError::unsupported("Catalog methods require contractVersion 1.1 or newer"),
+            )
+        }
+        "catalogHome" => respond(version, method, params, handlers.catalog_home),
+        "catalogAlbum" => respond(version, method, params, handlers.catalog_album),
+        "catalogArtist" => respond(version, method, params, handlers.catalog_artist),
+        "catalogPlaylist" => respond(version, method, params, handlers.catalog_playlist),
+        _ => err_json(
+            version,
+            ContractError::unsupported("Method is not supported by org.vehicoule.ytm"),
+        ),
+    })
+}
+
 #[cfg(test)]
 fn invoke_with_dispatch_test(input: &[u8]) -> String {
     use vehicoule_contract::{
@@ -2235,13 +2340,12 @@ fn invoke_with_dispatch_test(input: &[u8]) -> String {
         CatalogHomeInput, CatalogHomeOutput, CatalogPlaylistInput, CatalogPlaylistOutput,
     };
 
-    dispatch_minor(input, 1, |version, method, params| match method {
-        "manifest" => ok_raw_json(version, MANIFEST_JSON),
-        "candidates" => respond(version, method, params, |inp: CandidatesInput| {
+    const TEST_HANDLERS: MethodHandlers = MethodHandlers {
+        candidates: |inp: CandidatesInput| {
             validate_candidates_input(&inp)?;
             Err::<CandidatesOutput, _>(ContractError::transient("unreachable"))
-        }),
-        "resolve" => respond(version, method, params, |inp: ResolveInput| {
+        },
+        resolve: |inp: ResolveInput| {
             let vid = inp.provider_id.trim();
             if !is_video_id(vid) {
                 return Err(ContractError::unsupported(
@@ -2252,60 +2356,45 @@ fn invoke_with_dispatch_test(input: &[u8]) -> String {
                 let _ = Client::parse(preferred)?;
             }
             Err::<ResolveOutput, _>(ContractError::transient("unreachable"))
-        }),
-        "lyricsSearch" => respond(version, method, params, |inp: LyricsSearchInput| {
+        },
+        lyrics_search: |inp: LyricsSearchInput| {
             let _ = validate_lyrics_search_input(&inp)?;
             Err::<LyricsSearchOutput, _>(ContractError::transient("unreachable"))
-        }),
-        "search" => respond(version, method, params, |inp: SearchInput| {
+        },
+        search: |inp: SearchInput| {
             let _ = validate_search_input(&inp)?;
             Err::<SearchOutput, _>(ContractError::transient("unreachable"))
-        }),
-        "catalogHome" => respond(version, method, params, |inp: CatalogHomeInput| {
+        },
+        warm_up: |_inp: WarmUpInput| {
+            Ok(WarmUpOutput {
+                warmed: true,
+                cached: true,
+            })
+        },
+        catalog_home: |inp: CatalogHomeInput| {
             let _ = catalog::validate_catalog_home_input(&inp)?;
             Err::<CatalogHomeOutput, _>(ContractError::transient("unreachable"))
-        }),
-        "catalogAlbum" => respond(version, method, params, |inp: CatalogAlbumInput| {
+        },
+        catalog_album: |inp: CatalogAlbumInput| {
             let _ = catalog::validate_catalog_album_input(&inp)?;
             Err::<CatalogAlbumOutput, _>(ContractError::transient("unreachable"))
-        }),
-        "catalogArtist" => respond(version, method, params, |inp: CatalogArtistInput| {
+        },
+        catalog_artist: |inp: CatalogArtistInput| {
             let _ = catalog::validate_catalog_artist_input(&inp)?;
             Err::<CatalogArtistOutput, _>(ContractError::transient("unreachable"))
-        }),
-        "catalogPlaylist" => respond(version, method, params, |inp: CatalogPlaylistInput| {
+        },
+        catalog_playlist: |inp: CatalogPlaylistInput| {
             let _ = catalog::validate_catalog_playlist_input(&inp)?;
             Err::<CatalogPlaylistOutput, _>(ContractError::transient("unreachable"))
-        }),
-        _ => err_json(
-            version,
-            ContractError::unsupported("Method is not supported by org.vehicoule.ytm"),
-        ),
-    })
+        },
+    };
+
+    invoke_with_handlers(input, &TEST_HANDLERS)
 }
 
 #[plugin_fn]
 pub fn vehicoule_invoke(input: Vec<u8>) -> FnResult<String> {
-    Ok(dispatch_minor(
-        &input,
-        1,
-        |version, method, params| match method {
-            "manifest" => ok_raw_json(version, MANIFEST_JSON),
-            "candidates" => respond(version, method, params, handle_candidates),
-            "resolve" => respond(version, method, params, handle_resolve),
-            "lyricsSearch" => respond(version, method, params, handle_lyrics_search),
-            "search" => respond(version, method, params, handle_search),
-            "warmUp" => respond(version, method, params, handle_warm_up),
-            "catalogHome" => respond(version, method, params, catalog::handle_catalog_home),
-            "catalogAlbum" => respond(version, method, params, catalog::handle_catalog_album),
-            "catalogArtist" => respond(version, method, params, catalog::handle_catalog_artist),
-            "catalogPlaylist" => respond(version, method, params, catalog::handle_catalog_playlist),
-            _ => err_json(
-                version,
-                ContractError::unsupported("Method is not supported by org.vehicoule.ytm"),
-            ),
-        },
-    ))
+    Ok(invoke_with_handlers(&input, &PROD_HANDLERS))
 }
 
 #[cfg(test)]
@@ -3202,9 +3291,7 @@ mod tests {
     #[test]
     fn dispatch_negotiates_1_0_and_1_1_rejects_1_2_and_validates_catalog_inputs() {
         for ver in ["1.0", "1.1"] {
-            let req = format!(
-                r#"{{"contractVersion":"{ver}","method":"manifest","params":{{}}}}"#
-            );
+            let req = format!(r#"{{"contractVersion":"{ver}","method":"manifest","params":{{}}}}"#);
             let env: serde_json::Value =
                 serde_json::from_str(&invoke_with_dispatch_test(req.as_bytes())).unwrap();
             assert_eq!(env["ok"], true, "ver={ver}");
@@ -3248,10 +3335,39 @@ mod tests {
                 return false;
             };
             let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-            if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+            if authority.is_empty()
+                || authority.contains('@')
+                || authority.contains(':')
+                || authority.contains('\\')
+                || authority
+                    .bytes()
+                    .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+            {
                 return false;
             }
-            let host = authority.trim_end_matches('.').to_ascii_lowercase();
+            let host = authority
+                .strip_suffix('.')
+                .unwrap_or(authority)
+                .to_ascii_lowercase();
+            if host.is_empty() || host.len() > 253 {
+                return false;
+            }
+            let labels: Vec<&str> = host.split('.').collect();
+            if labels.len() < 2
+                || !labels.iter().all(|l| {
+                    !l.is_empty()
+                        && l.len() <= 63
+                        && l.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                        && !l.starts_with('-')
+                        && !l.ends_with('-')
+                })
+                || labels.last().is_none_or(|tld| {
+                    tld.bytes().all(|b| b.is_ascii_digit()) || tld.starts_with("0x")
+                })
+            {
+                return false;
+            }
             allowlist.iter().any(|pattern| {
                 let p = pattern.to_ascii_lowercase();
                 if let Some(base) = p.strip_prefix("*.") {
@@ -3278,10 +3394,9 @@ mod tests {
             "manifest allowlist must remain least-privilege: {allowlist:?}"
         );
 
-        let normalized_lh3 = normalize_artwork_url(
-            "https://lh3.googleusercontent.com/abc123=w226-h226-l90-rj",
-        )
-        .unwrap();
+        let normalized_lh3 =
+            normalize_artwork_url("https://lh3.googleusercontent.com/abc123=w226-h226-l90-rj")
+                .unwrap();
         let normalized_ytimg =
             normalize_artwork_url("https://i.ytimg.com/vi/BSTsnWoslP4/hqdefault.jpg").unwrap();
 
@@ -3313,5 +3428,166 @@ mod tests {
                 "expected manifest httpAllowlist {allowlist:?} to reject {denied_url}"
             );
         }
+    }
+
+    #[test]
+    fn dispatch_rejects_catalog_methods_on_contract_1_0() {
+        for req in [
+            r#"{"contractVersion":"1.0","method":"catalogHome","params":{}}"#,
+            r#"{"contractVersion":"1.0","method":"catalogAlbum","params":{"providerId":"MPREb_ram123456"}}"#,
+            r#"{"contractVersion":"1.0","method":"catalogArtist","params":{"providerId":"UC_kRDKYrUlrbtrSiyu5Tflg"}}"#,
+            r#"{"contractVersion":"1.0","method":"catalogPlaylist","params":{"providerId":"PL1234567890"}}"#,
+        ] {
+            let env: serde_json::Value =
+                serde_json::from_str(&invoke_with_dispatch_test(req.as_bytes())).unwrap();
+            assert_eq!(env["ok"], false, "req={req}");
+            assert_eq!(env["contractVersion"], "1.0", "req={req}");
+            assert_eq!(env["error"]["code"], "unsupported_format", "req={req}");
+        }
+    }
+
+    #[test]
+    fn dispatch_handles_warm_up_on_1_0_and_1_1() {
+        for ver in ["1.0", "1.1"] {
+            let req = format!(r#"{{"contractVersion":"{ver}","method":"warmUp","params":{{}}}}"#);
+            let env: serde_json::Value =
+                serde_json::from_str(&invoke_with_dispatch_test(req.as_bytes())).unwrap();
+            assert_eq!(env["ok"], true, "ver={ver}");
+            assert_eq!(env["contractVersion"], ver);
+            assert_eq!(env["result"]["warmed"], true);
+            assert_eq!(env["result"]["cached"], true);
+        }
+    }
+
+    #[test]
+    fn candidates_merge_preserves_primary_without_host_style_eviction() {
+        let mut input = make_input(
+            "Bohemian Rhapsody",
+            &["Queen"],
+            Some("A Night At The Opera"),
+            Some(354_000),
+            Some("GBUM71029604"),
+        );
+        input.limit = 4;
+
+        let mut call = 0usize;
+        let out = run_candidates_with(input, |_q, _lim, _hl, _gl, _kind| {
+            call += 1;
+            if call == 1 {
+                // Primary results that YTM's heuristic does not recognize (e.g. localized alias),
+                // which must still survive to the host matcher instead of being evicted by fallbacks.
+                Ok(vec![
+                    make_cand(
+                        "primary0001",
+                        "Rhapsodie Bohemienne",
+                        &["Queen"],
+                        None,
+                        Some(354_000),
+                        false,
+                    ),
+                    make_cand(
+                        "primary0002",
+                        "Rhapsodie Bohemienne Alt",
+                        &["Queen"],
+                        None,
+                        Some(354_000),
+                        false,
+                    ),
+                    make_cand(
+                        "primary0003",
+                        "Rhapsodie Bohemienne 3",
+                        &["Queen"],
+                        None,
+                        Some(354_000),
+                        false,
+                    ),
+                    make_cand(
+                        "primary0004",
+                        "Rhapsodie Bohemienne 4",
+                        &["Queen"],
+                        None,
+                        Some(354_000),
+                        false,
+                    ),
+                ])
+            } else if call == 2 {
+                Ok(vec![
+                    make_cand(
+                        "fallback001",
+                        "Unrelated Fallback 1",
+                        &["Other"],
+                        None,
+                        Some(100_000),
+                        false,
+                    ),
+                    make_cand(
+                        "fallback002",
+                        "Unrelated Fallback 2",
+                        &["Other"],
+                        None,
+                        Some(100_000),
+                        false,
+                    ),
+                    make_cand(
+                        "fallback003",
+                        "Unrelated Fallback 3",
+                        &["Other"],
+                        None,
+                        Some(100_000),
+                        false,
+                    ),
+                    make_cand(
+                        "fallback004",
+                        "Unrelated Fallback 4",
+                        &["Other"],
+                        None,
+                        Some(100_000),
+                        false,
+                    ),
+                ])
+            } else {
+                Ok(Vec::new())
+            }
+        })
+        .unwrap();
+
+        let ids: Vec<&str> = out
+            .candidates
+            .iter()
+            .map(|c| c.provider_id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 4);
+        assert!(
+            ids.contains(&"primary0001") && ids.contains(&"primary0002"),
+            "primary candidates must not be evicted before limit: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"fallback001"),
+            "fallback candidates must also be preserved: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn candidates_malformed_fallback_returns_transient_instead_of_empty_ok() {
+        let input = make_input(
+            "怪物",
+            &["YOASOBI"],
+            Some("THE BOOK 2"),
+            Some(206_000),
+            Some("JPP302000760"),
+        );
+        let mut call = 0usize;
+        let err = run_candidates_with(input, |_q, _lim, _hl, _gl, _kind| {
+            call += 1;
+            if call == 1 {
+                Ok(Vec::new())
+            } else {
+                Err(ContractError::malformed("SEARCH_MALFORMED"))
+            }
+        })
+        .unwrap_err();
+
+        assert_eq!(err.code, ErrorCode::Transient);
+        assert_eq!(err.provider_code.as_deref(), Some("SEARCH_MALFORMED"));
     }
 }

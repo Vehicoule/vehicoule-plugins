@@ -18,7 +18,7 @@ Keys (offline machine; private keys live outside the repository):
   rotate-root  --root-key <current-root-priv> --catalog-dir <dir> --channel <id> [--new-root-key <priv>] [--new-catalog-key <priv>] [--expires-days 365]
 
 Release (CI): `stage` needs no key; `sign-index` never runs cargo.
-  stage        --workspace <vehicoule-plugins-dir> --out <stage-dir> [--skip-build]
+  stage        --workspace <vehicoule-plugins-dir> --out <stage-dir> [--preserve-from <catalog-dir>] [--skip-build]
   sign-index   --stage <stage-dir> --catalog-key <priv> --catalog-dir <dir> --channel <id> [--expires-days 30] [--revision <N>] [--revoke <id:ver[,ver]:reason>]
 
 Check:
@@ -30,27 +30,47 @@ Check:
 
 type R<T = ()> = Result<T, String>;
 
-fn flag(args: &[String], name: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+fn flag(args: &[String], name: &str) -> R<Option<String>> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == name {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for {name}"))?;
+            return Ok(Some(val.clone()));
+        }
+        i += 1;
+    }
+    Ok(None)
 }
 
 fn required(args: &[String], name: &str) -> R<String> {
-    flag(args, name).ok_or_else(|| format!("missing {name}"))
+    flag(args, name)?.ok_or_else(|| format!("missing {name}"))
 }
 
 fn has(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
-fn flags(args: &[String], name: &str) -> Vec<String> {
-    args.windows(2)
-        .filter(|w| w[0] == name)
-        .map(|w| w[1].clone())
-        .collect()
+fn flags(args: &[String], name: &str) -> R<Vec<String>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == name {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for {name}"))?;
+            out.push(val.clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(out)
 }
 
 fn days(args: &[String], default: i64) -> R<i64> {
-    let d = flag(args, "--expires-days").map_or(Ok(default), |s| {
+    let d = flag(args, "--expires-days")?.map_or(Ok(default), |s| {
         s.parse::<i64>()
             .map_err(|_| "bad --expires-days".to_string())
     })?;
@@ -80,7 +100,7 @@ fn is_inside_repo(dir: &Path) -> bool {
     dir.ancestors().any(|d| {
         d.join(".git").exists()
             || d.join("PLAN.md").exists()
-            || d.join("vehicoule-plugins").exists()
+            || (d.join("contract/CONTRACT.md").exists() && d.join("plugins").exists())
     })
 }
 
@@ -148,14 +168,47 @@ fn write_private_key(path: &Path, kf: &KeyFile) -> R {
 }
 
 fn load_key(path: &str) -> R<ed25519_dalek::SigningKey> {
-    let p = Path::new(path)
+    let raw_path = Path::new(path);
+    // Reject symlinks and in-repo locations before following any path indirection.
+    let raw_meta = fs::symlink_metadata(raw_path).map_err(|err| format!("{path}: {err}"))?;
+    if raw_meta.file_type().is_symlink() || !raw_meta.is_file() {
+        return Err(format!("{path} must be a regular file, not a symlink"));
+    }
+    let raw_parent = raw_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let abs_parent = if raw_parent.is_absolute() {
+        raw_parent.to_path_buf()
+    } else {
+        env::current_dir().map_err(e)?.join(raw_parent)
+    };
+    if is_inside_repo(&abs_parent) {
+        return Err(format!(
+            "refusing to load a private key from inside a repository: {}",
+            abs_parent.display()
+        ));
+    }
+    let p = raw_path
         .canonicalize()
         .map_err(|err| format!("{path}: {err}"))?;
-    check_private_dir(p.parent().ok_or("bad key path")?)?;
+    let parent = p.parent().ok_or("bad key path")?;
+    if is_inside_repo(parent) {
+        return Err(format!(
+            "refusing to load a private key from inside a repository: {}",
+            parent.display()
+        ));
+    }
+    check_private_dir(parent)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
+    let file = opts.open(&p).map_err(|err| format!("{path}: {err}"))?;
+    let m = file.metadata().map_err(e)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let m = fs::symlink_metadata(&p).map_err(e)?;
         // SAFETY: geteuid has no preconditions and cannot fail.
         if !m.is_file() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
             return Err(format!(
@@ -163,8 +216,16 @@ fn load_key(path: &str) -> R<ed25519_dalek::SigningKey> {
             ));
         }
     }
-    let kf: KeyFile =
-        serde_json::from_slice(&read_capped(&p, 4096)?).map_err(|err| format!("{path}: {err}"))?;
+    let max = 4096u64;
+    if m.len() > max {
+        return Err(format!("{path} exceeds {max} bytes"));
+    }
+    let mut buf = Vec::new();
+    file.take(max + 1).read_to_end(&mut buf).map_err(e)?;
+    if buf.len() as u64 > max {
+        return Err(format!("{path} exceeds {max} bytes"));
+    }
+    let kf: KeyFile = serde_json::from_slice(&buf).map_err(|err| format!("{path}: {err}"))?;
     kf.signing_key().map_err(e)
 }
 
@@ -221,6 +282,104 @@ impl PublishLock {
 
 #[cfg(not(unix))]
 impl Drop for PublishLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Serializes `--state` read/verify/persist across concurrent `verify --write-state` runs using
+/// OS advisory `flock` (blocking exclusive lock on Unix).
+#[cfg(unix)]
+struct StateLock {
+    _file: fs::File,
+}
+
+#[cfg(unix)]
+impl StateLock {
+    fn open_lock_file(state_path: &Path) -> R<(PathBuf, fs::File)> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let parent = state_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let name = state_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("bad --state path")?;
+        fs::create_dir_all(parent).map_err(e)?;
+        let p = parent.join(format!(".{name}.lock"));
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&p)
+            .map_err(|err| format!("open {}: {err}", p.display()))?;
+        if !file.metadata().map_err(e)?.is_file() {
+            return Err(format!("{} is not a regular file", p.display()));
+        }
+        Ok((p, file))
+    }
+
+    fn acquire(state_path: &Path) -> R<Self> {
+        use std::os::unix::io::AsRawFd;
+        let (p, file) = Self::open_lock_file(state_path)?;
+        loop {
+            // SAFETY: file.as_raw_fd() is valid for the lifetime of `file`.
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+            if rc == 0 {
+                return Ok(Self { _file: file });
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("lock {}: {err}", p.display()));
+        }
+    }
+
+    #[cfg(test)]
+    fn try_acquire(state_path: &Path) -> R<Self> {
+        use std::os::unix::io::AsRawFd;
+        let (p, file) = Self::open_lock_file(state_path)?;
+        // SAFETY: file.as_raw_fd() is valid for the lifetime of `file`.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!("{} is locked ({err})", p.display()));
+        }
+        Ok(Self { _file: file })
+    }
+}
+
+#[cfg(not(unix))]
+struct StateLock(PathBuf);
+
+#[cfg(not(unix))]
+impl StateLock {
+    fn acquire(state_path: &Path) -> R<Self> {
+        let parent = state_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let name = state_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("bad --state path")?;
+        fs::create_dir_all(parent).map_err(e)?;
+        let p = parent.join(format!(".{name}.lock"));
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+            .map_err(|_| format!("{} exists: another verify is updating state", p.display()))?;
+        Ok(Self(p))
+    }
+}
+
+#[cfg(not(unix))]
+impl Drop for StateLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
@@ -290,12 +449,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> R {
     Ok(())
 }
 
-/// A regular file (not a symlink) or nothing.
+/// A regular file (not a symlink) or `Ok(false)` only when missing (`NotFound`).
+/// Other metadata errors (e.g. `EACCES`, `ENOTDIR`, `EIO`) are propagated instead of being
+/// mistaken for an absent file.
 fn regular_file(path: &Path) -> R<bool> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => Ok(true),
         Ok(_) => Err(format!("{} is not a regular file", path.display())),
-        Err(_) => Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("{}: {err}", path.display())),
     }
 }
 
@@ -339,15 +501,22 @@ fn current_root(catalog: &Path, channel: &str) -> R<(Vec<u8>, TrustState)> {
 }
 
 /// Writes a root that was already verified (self-signed and, for v2+, as a transition).
+/// Idempotent across a crash between writing `root/<version>.keys.json` and `keys.json`:
+/// an existing versioned file with identical bytes allows `keys.json` to be completed, while
+/// divergent bytes are refused.
 fn publish_root(catalog: &Path, version: u64, text: &str) -> R {
     let versioned = catalog.join("root").join(format!("{version}.keys.json"));
-    if fs::symlink_metadata(&versioned).is_ok() {
-        return Err(format!(
-            "{} already exists; root versions are immutable",
-            versioned.display()
-        ));
+    if regular_file(&versioned)? {
+        let existing = read_capped(&versioned, MAX_DOC_BYTES as u64)?;
+        if existing != text.as_bytes() {
+            return Err(format!(
+                "{} already exists with different bytes; root versions are immutable",
+                versioned.display()
+            ));
+        }
+    } else {
+        write_atomic(&versioned, text.as_bytes())?;
     }
-    write_atomic(&versioned, text.as_bytes())?;
     write_atomic(&catalog.join("keys.json"), text.as_bytes())
 }
 
@@ -378,10 +547,29 @@ fn cmd_init_root(args: &[String]) -> R {
         ],
         revoked_key_ids: vec![],
     };
-    let text = sign_document(KEYS_DOMAIN_PREFIX, &payload, &[&root]).map_err(e)?;
-    TrustState::from_anchor(text.as_bytes(), "team")
-        .map_err(|err| format!("root self-check failed: {err}"))?;
     let _lock = PublishLock::acquire(&catalog)?;
+    let versioned = catalog.join("root/1.keys.json");
+    let text = if regular_file(&versioned)? {
+        let existing = read_capped(&versioned, MAX_DOC_BYTES as u64)?;
+        let existing_state = TrustState::from_anchor(&existing, "team")
+            .map_err(|err| format!("{} is invalid: {err}", versioned.display()))?;
+        if existing_state.root.version != 1
+            || existing_state.root.repository != payload.repository
+            || existing_state.root.keys != payload.keys
+            || !existing_state.root.revoked_key_ids.is_empty()
+        {
+            return Err(format!(
+                "{} already exists with different root payload; root versions are immutable",
+                versioned.display()
+            ));
+        }
+        String::from_utf8(existing).map_err(e)?
+    } else {
+        let text = sign_document(KEYS_DOMAIN_PREFIX, &payload, &[&root]).map_err(e)?;
+        TrustState::from_anchor(text.as_bytes(), "team")
+            .map_err(|err| format!("root self-check failed: {err}"))?;
+        text
+    };
     publish_root(&catalog, 1, &text)?;
     // The pinned trust anchor the app embeds at build time (never fetched with the catalog).
     write_atomic(&catalog.join("trust-anchor.json"), text.as_bytes())?;
@@ -396,10 +584,10 @@ fn cmd_rotate_root(args: &[String]) -> R {
     let channel = required_channel(args)?;
     let current_root_key = load_key(&required(args, "--root-key")?)?;
     let catalog = PathBuf::from(required(args, "--catalog-dir")?);
-    let new_root = flag(args, "--new-root-key")
+    let new_root = flag(args, "--new-root-key")?
         .map(|p| load_key(&p))
         .transpose()?;
-    let new_catalog = flag(args, "--new-catalog-key")
+    let new_catalog = flag(args, "--new-catalog-key")?
         .map(|p| load_key(&p))
         .transpose()?;
     let _lock = PublishLock::acquire(&catalog)?;
@@ -426,17 +614,43 @@ fn cmd_rotate_root(args: &[String]) -> R {
     if let Some(sk) = &new_catalog {
         replace(Role::Catalog, sk);
     }
-    // Signed by the current root AND the new root (the same key when the root is unchanged).
-    let signers: Vec<&ed25519_dalek::SigningKey> = [Some(&current_root_key), new_root.as_ref()]
-        .into_iter()
-        .flatten()
-        .collect();
-    let text = sign_document(KEYS_DOMAIN_PREFIX, &next, &signers).map_err(e)?;
-    // Verify the transition from the current root before publishing anything.
-    cur_state
-        .update_root(text.as_bytes())
-        .and_then(|_| TrustState::from_anchor(text.as_bytes(), &channel))
-        .map_err(|err| format!("transition check failed, nothing published: {err}"))?;
+    let versioned = catalog
+        .join("root")
+        .join(format!("{}.keys.json", next.version));
+    let text = if regular_file(&versioned)? {
+        // Recover from a prior crash between writing `root/<v>.keys.json` and `keys.json`
+        // even when retried at a later timestamp: verify the existing transition matches the
+        // requested keys/revocations before completing `keys.json`.
+        let existing = read_capped(&versioned, MAX_DOC_BYTES as u64)?;
+        let existing_state = cur_state
+            .update_root(&existing)
+            .and_then(|_| TrustState::from_anchor(&existing, &channel))
+            .map_err(|err| format!("{} failed transition check: {err}", versioned.display()))?;
+        if existing_state.root.version != next.version
+            || existing_state.root.repository != next.repository
+            || existing_state.root.keys != next.keys
+            || existing_state.root.revoked_key_ids != next.revoked_key_ids
+        {
+            return Err(format!(
+                "{} already exists with different root payload; root versions are immutable",
+                versioned.display()
+            ));
+        }
+        String::from_utf8(existing).map_err(e)?
+    } else {
+        // Signed by the current root AND the new root (the same key when the root is unchanged).
+        let signers: Vec<&ed25519_dalek::SigningKey> = [Some(&current_root_key), new_root.as_ref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let text = sign_document(KEYS_DOMAIN_PREFIX, &next, &signers).map_err(e)?;
+        // Verify the transition from the current root before publishing anything.
+        cur_state
+            .update_root(text.as_bytes())
+            .and_then(|_| TrustState::from_anchor(text.as_bytes(), &channel))
+            .map_err(|err| format!("transition check failed, nothing published: {err}"))?;
+        text
+    };
     publish_root(&catalog, next.version, &text)?;
     println!("Published root v{} for channel {channel} (re-sign index.json next: it must reference the new root)", next.version);
     Ok(())
@@ -596,15 +810,122 @@ struct Stage {
     plugins: Vec<PluginEntry>,
 }
 
+fn manifest_matches_entry(m: &PluginManifest, prev: &PluginEntry) -> bool {
+    m.id == prev.id
+        && m.name == prev.name
+        && m.version == prev.version
+        && m.contract_version == prev.contract_version
+        && m.min_host_version == prev.min_host_version
+        && m.universes == prev.universes
+        && m.capabilities == prev.capabilities
+        && m.http_allowlist == prev.allowlist
+        && m.required_host_imports == prev.required_host_imports
+}
+
+fn build_and_opt_wasm(
+    workspace: &Path,
+    pkg: &str,
+    file: &str,
+    dist_dir: &Path,
+    skip_build: bool,
+) -> R<Vec<u8>> {
+    if !skip_build {
+        let ok = Command::new("cargo")
+            .args([
+                "build",
+                "--locked",
+                "--release",
+                "--target",
+                "wasm32-unknown-unknown",
+                "-p",
+                pkg,
+            ])
+            .current_dir(workspace)
+            .status()
+            .map_err(e)?
+            .success();
+        if !ok {
+            return Err(format!("cargo build failed for {pkg}"));
+        }
+    }
+    let raw = workspace
+        .join("target/wasm32-unknown-unknown/release")
+        .join(format!("{}.wasm", pkg.replace('-', "_")));
+    fs::create_dir_all(dist_dir).map_err(e)?;
+    let tmp_opt = dist_dir.join(format!(".{file}.opt.{}.tmp", std::process::id()));
+    let ok = Command::new("wasm-opt")
+        .args([
+            "-Oz",
+            "--enable-bulk-memory",
+            "--enable-nontrapping-float-to-int",
+            "--enable-sign-ext",
+            "--enable-mutable-globals",
+        ])
+        .arg(&raw)
+        .arg("-o")
+        .arg(&tmp_opt)
+        .status()
+        .map_err(e)?
+        .success();
+    if !ok {
+        let _ = fs::remove_file(&tmp_opt);
+        return Err(format!("wasm-opt failed for {}", raw.display()));
+    }
+    match read_capped(&tmp_opt, MAX_ARTIFACT_BYTES) {
+        Ok(b) => {
+            let _ = fs::remove_file(&tmp_opt);
+            Ok(b)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_opt);
+            Err(err)
+        }
+    }
+}
+
 fn cmd_stage(args: &[String]) -> R {
+    cmd_stage_with(args, build_and_opt_wasm)
+}
+
+fn cmd_stage_with<F>(args: &[String], mut build_and_opt: F) -> R
+where
+    F: FnMut(&Path, &str, &str, &Path, bool) -> R<Vec<u8>>,
+{
     let workspace = PathBuf::from(required(args, "--workspace")?);
     let out = PathBuf::from(required(args, "--out")?);
+    let skip_build = has(args, "--skip-build");
+    let preserve_from = flag(args, "--preserve-from")?.map(PathBuf::from);
+    let preserved_index = match &preserve_from {
+        Some(dir) => {
+            let index_path = dir.join("index.json");
+            if !regular_file(&index_path)? {
+                return Err(format!("missing {}", index_path.display()));
+            }
+            let keys_path = dir.join("keys.json");
+            if !regular_file(&keys_path)? {
+                return Err(format!("missing {}", keys_path.display()));
+            }
+            let index_bytes = read_capped(&index_path, MAX_DOC_BYTES as u64)?;
+            let doc = parse_index_document(&index_bytes)
+                .map_err(|err| format!("{}: {err}", index_path.display()))?;
+            let keys_bytes = read_capped(&keys_path, MAX_DOC_BYTES as u64)?;
+            let state = TrustState::from_anchor(&keys_bytes, &doc.signed.channel)
+                .map_err(|err| format!("{}: {err}", keys_path.display()))?;
+            let gen_time = parse_timestamp(&doc.signed.generated_at).map_err(e)?;
+            let (_, verified) = verify_index(&state, &index_bytes, gen_time)
+                .map_err(|err| format!("{} signature check failed: {err}", index_path.display()))?;
+            Some((dir.clone(), verified.payload().clone()))
+        }
+        None => None,
+    };
+
     let mut dirs: Vec<PathBuf> = fs::read_dir(workspace.join("plugins"))
         .map_err(e)?
         .filter_map(|d| d.ok().map(|d| d.path()))
         .filter(|p| p.join("manifest.json").exists() && p.join("Cargo.toml").exists())
         .collect();
     dirs.sort();
+    let dist_dir = out.join("dist");
     let mut plugins = Vec::new();
     for dir in dirs {
         let m: PluginManifest =
@@ -622,61 +943,54 @@ fn cmd_stage(args: &[String]) -> R {
         m.metadata()
             .validate()
             .map_err(|err| format!("{}: {err}", dir.display()))?;
-        if !has(args, "--skip-build") {
-            let ok = Command::new("cargo")
-                .args([
-                    "build",
-                    "--locked",
-                    "--release",
-                    "--target",
-                    "wasm32-unknown-unknown",
-                    "-p",
-                    &pkg,
-                ])
-                .current_dir(&workspace)
-                .status()
-                .map_err(e)?
-                .success();
-            if !ok {
-                return Err(format!("cargo build failed for {pkg}"));
-            }
-        }
-        let raw = workspace
-            .join("target/wasm32-unknown-unknown/release")
-            .join(format!("{}.wasm", pkg.replace('-', "_")));
         let file = format!("{}-{}.wasm", m.id, m.version);
-        let dist_dir = out.join("dist");
         fs::create_dir_all(&dist_dir).map_err(e)?;
         let staged = dist_dir.join(&file);
-        let tmp_opt = dist_dir.join(format!(".{file}.opt.{}.tmp", std::process::id()));
-        let ok = Command::new("wasm-opt")
-            .args([
-                "-Oz",
-                "--enable-bulk-memory",
-                "--enable-nontrapping-float-to-int",
-                "--enable-sign-ext",
-                "--enable-mutable-globals",
-            ])
-            .arg(&raw)
-            .arg("-o")
-            .arg(&tmp_opt)
-            .status()
-            .map_err(e)?
-            .success();
-        if !ok {
-            let _ = fs::remove_file(&tmp_opt);
-            return Err(format!("wasm-opt failed for {}", raw.display()));
+
+        if let Some((preserve_dir, prev_index)) = &preserved_index {
+            if let Some(prev) = prev_index
+                .plugins
+                .iter()
+                .find(|p| p.id == m.id && p.version == m.version)
+            {
+                if !manifest_matches_entry(&m, prev) {
+                    return Err(format!(
+                        "{}@{}: manifest metadata differs from preserved catalog {}; bump the plugin version",
+                        m.id,
+                        m.version,
+                        preserve_dir.display()
+                    ));
+                }
+                let prev_wasm = preserve_dir.join("dist").join(&file);
+                if !regular_file(&prev_wasm)? {
+                    return Err(format!(
+                        "preserved catalog {} lists {}@{} but {} is missing",
+                        preserve_dir.display(),
+                        m.id,
+                        m.version,
+                        prev_wasm.display()
+                    ));
+                }
+                let bytes = read_capped(&prev_wasm, MAX_ARTIFACT_BYTES)?;
+                if bytes.len() as u64 != prev.size || sha256_hex(&bytes) != prev.sha256 {
+                    return Err(format!(
+                        "preserved artifact {} does not match {}/index.json",
+                        prev_wasm.display(),
+                        preserve_dir.display()
+                    ));
+                }
+                write_atomic(&staged, &bytes)?;
+                println!(
+                    "  preserved {file} ({} bytes from {})",
+                    bytes.len(),
+                    preserve_dir.display()
+                );
+                plugins.push(prev.clone());
+                continue;
+            }
         }
-        let bytes = match read_capped(&tmp_opt, MAX_ARTIFACT_BYTES) {
-            Ok(b) => {
-                let _ = fs::remove_file(&tmp_opt);
-                b
-            }
-            Err(err) => {
-                let _ = fs::remove_file(&tmp_opt);
-                return Err(err);
-            }
-        };
+
+        let bytes = build_and_opt(&workspace, &pkg, &file, &dist_dir, skip_build)?;
         if bytes.len() as u64 > STAGE_WASM_BUDGET_BYTES {
             return Err(format!(
                 "{file} ({} bytes) exceeds .opt.wasm size budget of {STAGE_WASM_BUDGET_BYTES} bytes",
@@ -734,7 +1048,7 @@ fn cmd_sign_index(args: &[String]) -> R {
         None
     };
     let prev_rev = prev.as_ref().map_or(0, |p| p.revision);
-    let revision = match flag(args, "--revision") {
+    let revision = match flag(args, "--revision")? {
         Some(r) => r.parse::<u64>().map_err(|_| "bad --revision")?,
         None => prev_rev + 1,
     };
@@ -745,24 +1059,41 @@ fn cmd_sign_index(args: &[String]) -> R {
     }
     let now = OffsetDateTime::now_utc();
     let mut revoked = prev.as_ref().map(|p| p.revoked.clone()).unwrap_or_default();
-    for spec in flags(args, "--revoke") {
+    for spec in flags(args, "--revoke")? {
         let mut parts = spec.splitn(3, ':');
         let id = parts.next().unwrap_or("");
         let versions_raw = parts.next().unwrap_or("");
         let reason = parts.next().ok_or_else(|| {
             format!("bad --revoke {spec:?}: expected <id:version[,version...]:reason>")
         })?;
-        let versions: Vec<String> = versions_raw
-            .split(',')
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-            .collect();
+        if versions_raw.is_empty() || versions_raw.split(',').any(|v| v.is_empty()) {
+            return Err(format!(
+                "bad --revoke {spec:?}: empty version in comma-separated list"
+            ));
+        }
+        let versions: Vec<String> = versions_raw.split(',').map(str::to_string).collect();
         revoked.push(Revocation {
             id: id.to_string(),
             versions,
             reason: reason.to_string(),
             revoked_at: format_timestamp(now),
         });
+    }
+    // Omit any staged entry whose (id, version) is covered by an active or newly added revocation
+    // so revoking a currently staged version succeeds cleanly instead of failing self-verification.
+    let mut active_plugins = Vec::with_capacity(stage.plugins.len());
+    for entry in stage.plugins {
+        let is_revoked = revoked.iter().any(|r| {
+            r.id == entry.id && r.versions.iter().any(|v| v == "*" || v == &entry.version)
+        });
+        if is_revoked {
+            println!(
+                "  omitting revoked staged plugin {}@{}",
+                entry.id, entry.version
+            );
+        } else {
+            active_plugins.push(entry);
+        }
     }
     let payload = IndexPayload {
         doc_type: "index".into(),
@@ -774,7 +1105,7 @@ fn cmd_sign_index(args: &[String]) -> R {
         expires: format_timestamp(now + Duration::days(days(args, 30)?)),
         keys_version: root_state.root.version,
         keys_digest: root_state.root_digest.clone(),
-        plugins: stage.plugins,
+        plugins: active_plugins,
         revoked,
     };
     // Identity, exact dist/<id>-<version>.wasm paths, sizes, duplicates.
@@ -863,18 +1194,34 @@ fn persist(path: Option<&PathBuf>, enabled: bool, state: &TrustState, step: &str
 }
 
 fn cmd_verify(args: &[String]) -> R {
+    cmd_verify_with_hook(args, || {})
+}
+
+fn cmd_verify_with_hook<F: FnOnce()>(args: &[String], on_after_lock: F) -> R {
     let anchor = read_capped(
         Path::new(&required(args, "--anchor")?),
         MAX_DOC_BYTES as u64,
     )?;
     let catalog = PathBuf::from(required(args, "--catalog-dir")?);
-    let channel = flag(args, "--channel").unwrap_or_else(|| "team".into());
-    let now = match flag(args, "--now") {
+    let channel = flag(args, "--channel")?.unwrap_or_else(|| "team".into());
+    let now = match flag(args, "--now")? {
         Some(s) => parse_timestamp(&s).map_err(e)?,
         None => OffsetDateTime::now_utc(),
     };
-    let state_path = flag(args, "--state").map(PathBuf::from);
+    let state_path = flag(args, "--state")?.map(PathBuf::from);
     let write = has(args, "--write-state");
+    // Validate `--state` is not a directory/symlink before creating a sibling lock file.
+    if let Some(p) = &state_path {
+        let _ = regular_file(p)?;
+    }
+    // Serialize concurrent `verify --state <path> --write-state` read -> verify -> persist cycles
+    // so an older catalog verification cannot race and roll back revision or revocations.
+    let _state_lock = if write {
+        state_path.as_deref().map(StateLock::acquire).transpose()?
+    } else {
+        None
+    };
+    on_after_lock();
     let pin = TrustState::from_anchor(&anchor, &channel).map_err(e)?;
     let state = match &state_path {
         Some(p) if regular_file(p)? => match read_capped(p, MAX_DOC_BYTES as u64)
@@ -1273,5 +1620,653 @@ mod tests {
             ("custom-plugin-pkg".to_string(), "1.2.3".to_string())
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct RaiiTempDir(PathBuf);
+
+    impl RaiiTempDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = env::temp_dir().join(format!(
+                "vehicoule-cat-raii-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for RaiiTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    fn sample_plugin_entry(id: &str, version: &str, wasm: &[u8]) -> PluginEntry {
+        PluginEntry {
+            url: format!("dist/{id}-{version}.wasm"),
+            id: id.into(),
+            name: format!("Plugin {id}"),
+            version: version.into(),
+            contract_version: "1.0".into(),
+            min_host_version: "0.1.0".into(),
+            universes: vec!["music".into()],
+            capabilities: vec!["lyrics".into()],
+            allowlist: vec!["example.org".into()],
+            required_host_imports: vec!["extism:host/env/alloc".into()],
+            sha256: sha256_hex(wasm),
+            size: wasm.len() as u64,
+        }
+    }
+
+    #[test]
+    fn publish_root_recovers_idempotently_when_versioned_file_matches() {
+        let tmp = RaiiTempDir::new("publish-root-recover");
+        let catalog = tmp.path().join("catalog");
+        let root_doc = "{\"signed\":{\"version\":2},\"signatures\":[]}\n";
+        let versioned = catalog.join("root/2.keys.json");
+        // Simulate a crash after root/2.keys.json was written but before keys.json was updated.
+        write_atomic(&versioned, root_doc.as_bytes()).unwrap();
+        write_atomic(&catalog.join("keys.json"), b"stale-v1").unwrap();
+
+        publish_root(&catalog, 2, root_doc).unwrap();
+        assert_eq!(fs::read(&versioned).unwrap(), root_doc.as_bytes());
+        assert_eq!(
+            fs::read(catalog.join("keys.json")).unwrap(),
+            root_doc.as_bytes()
+        );
+    }
+
+    #[test]
+    fn publish_root_refuses_divergent_bytes_for_existing_version() {
+        let tmp = RaiiTempDir::new("publish-root-diverge");
+        let catalog = tmp.path().join("catalog");
+        let original = "{\"signed\":{\"version\":2,\"tag\":\"a\"},\"signatures\":[]}\n";
+        let divergent = "{\"signed\":{\"version\":2,\"tag\":\"b\"},\"signatures\":[]}\n";
+        write_atomic(&catalog.join("root/2.keys.json"), original.as_bytes()).unwrap();
+        write_atomic(&catalog.join("keys.json"), b"original-keys").unwrap();
+
+        let err = publish_root(&catalog, 2, divergent).unwrap_err();
+        assert!(err.contains("immutable"), "unexpected error: {err}");
+        assert_eq!(
+            fs::read(catalog.join("root/2.keys.json")).unwrap(),
+            original.as_bytes()
+        );
+        assert_eq!(
+            fs::read(catalog.join("keys.json")).unwrap(),
+            b"original-keys"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rotate_root_recovers_after_crash_between_versioned_and_keys_json() {
+        let tmp = RaiiTempDir::new("rotate-crash-recover");
+        let key_dir = tmp.path().join("keys");
+        let catalog = tmp.path().join("catalog");
+        let root_key = key_dir.join("root.key");
+        let catalog_key = key_dir.join("catalog.key");
+        let new_catalog_key = key_dir.join("catalog2.key");
+        let root_sk = ed25519_dalek::SigningKey::from_bytes(&[21; 32]);
+        let cat_sk = ed25519_dalek::SigningKey::from_bytes(&[22; 32]);
+        let cat2_sk = ed25519_dalek::SigningKey::from_bytes(&[23; 32]);
+        write_private_key(&root_key, &KeyFile::from_signing_key(&root_sk)).unwrap();
+        write_private_key(&catalog_key, &KeyFile::from_signing_key(&cat_sk)).unwrap();
+        write_private_key(&new_catalog_key, &KeyFile::from_signing_key(&cat2_sk)).unwrap();
+
+        cmd_init_root(&strs(&[
+            "--root-key",
+            root_key.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--repository",
+            "repo",
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+        ]))
+        .unwrap();
+
+        // Simulate a crash after writing root/2.keys.json (with an earlier expiry) but before
+        // keys.json was updated from v1.
+        let v1_bytes = fs::read(catalog.join("keys.json")).unwrap();
+        let (_, cur_state) = current_root(&catalog, "team").unwrap();
+        let mut v2 = cur_state.root.clone();
+        v2.version = 2;
+        v2.expires = format_timestamp(OffsetDateTime::now_utc() + Duration::days(300));
+        for k in v2.keys.iter().filter(|k| k.role == Role::Catalog) {
+            v2.revoked_key_ids.push(k.key_id.clone());
+        }
+        v2.keys.retain(|k| k.role != Role::Catalog);
+        v2.keys
+            .push(key_entry(&cat2_sk, Role::Catalog, Some("catalog-2")));
+        let v2_text = sign_document(KEYS_DOMAIN_PREFIX, &v2, &[&root_sk]).unwrap();
+        write_atomic(&catalog.join("root/2.keys.json"), v2_text.as_bytes()).unwrap();
+        assert_eq!(fs::read(catalog.join("keys.json")).unwrap(), v1_bytes);
+
+        // Retrying `rotate-root` with the same target keys must complete `keys.json` using the
+        // existing verified `root/2.keys.json` instead of failing on timestamp drift.
+        cmd_rotate_root(&strs(&[
+            "--root-key",
+            root_key.to_str().unwrap(),
+            "--new-catalog-key",
+            new_catalog_key.to_str().unwrap(),
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+            "--channel",
+            "team",
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            fs::read(catalog.join("keys.json")).unwrap(),
+            v2_text.as_bytes()
+        );
+        assert_eq!(
+            fs::read(catalog.join("root/2.keys.json")).unwrap(),
+            v2_text.as_bytes()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_key_refuses_private_key_inside_repository() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = RaiiTempDir::new("load-key-repo");
+        // Mark the temp directory as a git repository root.
+        fs::create_dir_all(tmp.path().join(".git")).unwrap();
+        let secret_dir = tmp.path().join("secrets");
+        fs::create_dir_all(&secret_dir).unwrap();
+        fs::set_permissions(&secret_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let kf = KeyFile::from_signing_key(&sk);
+        let key_path = secret_dir.join("root.key");
+        fs::write(&key_path, serde_json::to_string_pretty(&kf).unwrap()).unwrap();
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let err = load_key(key_path.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("repository"), "unexpected error: {err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_state_lock_prevents_concurrent_rollback() {
+        let tmp = RaiiTempDir::new("verify-state-lock");
+        let key_dir = tmp.path().join("keys");
+        let cat_rev1 = tmp.path().join("cat-rev1");
+        let cat_rev2 = tmp.path().join("cat-rev2");
+        let root_key = key_dir.join("root.key");
+        let catalog_key = key_dir.join("catalog.key");
+        let root_sk = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+        let catalog_sk = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);
+        write_private_key(&root_key, &KeyFile::from_signing_key(&root_sk)).unwrap();
+        write_private_key(&catalog_key, &KeyFile::from_signing_key(&catalog_sk)).unwrap();
+
+        cmd_init_root(&strs(&[
+            "--root-key",
+            root_key.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--repository",
+            "repo",
+            "--catalog-dir",
+            cat_rev1.to_str().unwrap(),
+        ]))
+        .unwrap();
+
+        // Publish rev 1 in cat_rev1.
+        let stage = tmp.path().join("stage");
+        let wasm = b"\0asm\x01\0\0\0plugin-v1".to_vec();
+        fs::create_dir_all(stage.join("dist")).unwrap();
+        fs::write(stage.join("dist/org.example.p-1.0.0.wasm"), &wasm).unwrap();
+        let entry = sample_plugin_entry("org.example.p", "1.0.0", &wasm);
+        fs::write(
+            stage.join("stage.json"),
+            serde_json::to_string_pretty(&Stage {
+                plugins: vec![entry],
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        cmd_sign_index(&strs(&[
+            "--stage",
+            stage.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--catalog-dir",
+            cat_rev1.to_str().unwrap(),
+            "--channel",
+            "team",
+            "--revision",
+            "1",
+        ]))
+        .unwrap();
+
+        // Clone cat_rev1 -> cat_rev2 and advance cat_rev2 to rev 2.
+        fs::create_dir_all(cat_rev2.join("root")).unwrap();
+        fs::create_dir_all(cat_rev2.join("dist")).unwrap();
+        for rel in [
+            "trust-anchor.json",
+            "keys.json",
+            "root/1.keys.json",
+            "index.json",
+            "dist/org.example.p-1.0.0.wasm",
+        ] {
+            fs::copy(cat_rev1.join(rel), cat_rev2.join(rel)).unwrap();
+        }
+        cmd_sign_index(&strs(&[
+            "--stage",
+            stage.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--catalog-dir",
+            cat_rev2.to_str().unwrap(),
+            "--channel",
+            "team",
+            "--revision",
+            "2",
+        ]))
+        .unwrap();
+
+        let state_path = tmp.path().join("state/trust-state.json");
+        let anchor_path = cat_rev1.join("trust-anchor.json");
+        let timeout = std::time::Duration::from_secs(10);
+
+        // Run two real `cmd_verify --state ... --write-state` calls concurrently:
+        // Thread 1 (rev 2) pauses right after `cmd_verify` acquires `StateLock`; the main thread
+        // asserts `StateLock::try_acquire` fails (proving `cmd_verify` itself holds the flock),
+        // spawns Thread 2 (stale rev 1), then releases Thread 1. Thread 2 must wait for Thread 1
+        // to persist rev 2 and then reject rev 1 as a rollback without overwriting state.
+        let (t1_locked_tx, t1_locked_rx) = std::sync::mpsc::channel();
+        let (t1_release_tx, t1_release_rx) = std::sync::mpsc::channel();
+        let (t1_done_tx, t1_done_rx) = std::sync::mpsc::channel();
+
+        let t1_anchor = anchor_path.clone();
+        let t1_cat = cat_rev2.clone();
+        let t1_state = state_path.clone();
+        let h1 = std::thread::spawn(move || {
+            let res = cmd_verify_with_hook(
+                &strs(&[
+                    "--anchor",
+                    t1_anchor.to_str().unwrap(),
+                    "--catalog-dir",
+                    t1_cat.to_str().unwrap(),
+                    "--channel",
+                    "team",
+                    "--state",
+                    t1_state.to_str().unwrap(),
+                    "--write-state",
+                ]),
+                || {
+                    t1_locked_tx.send(()).unwrap();
+                    t1_release_rx.recv_timeout(timeout).unwrap();
+                },
+            );
+            t1_done_tx.send(res).unwrap();
+        });
+
+        t1_locked_rx.recv_timeout(timeout).unwrap();
+        assert!(
+            StateLock::try_acquire(&state_path).is_err(),
+            "cmd_verify must hold StateLock across read -> verify -> persist"
+        );
+
+        let (t2_started_tx, t2_started_rx) = std::sync::mpsc::channel();
+        let (t2_done_tx, t2_done_rx) = std::sync::mpsc::channel();
+        let t2_anchor = anchor_path.clone();
+        let t2_cat = cat_rev1.clone();
+        let t2_state = state_path.clone();
+        let h2 = std::thread::spawn(move || {
+            t2_started_tx.send(()).unwrap();
+            let res = cmd_verify(&strs(&[
+                "--anchor",
+                t2_anchor.to_str().unwrap(),
+                "--catalog-dir",
+                t2_cat.to_str().unwrap(),
+                "--channel",
+                "team",
+                "--state",
+                t2_state.to_str().unwrap(),
+                "--write-state",
+            ]));
+            t2_done_tx.send(res).unwrap();
+        });
+
+        t2_started_rx.recv_timeout(timeout).unwrap();
+        // Release Thread 1 so it finishes verifying and persisting rev 2, then drops StateLock.
+        t1_release_tx.send(()).unwrap();
+
+        let t1_res = t1_done_rx.recv_timeout(timeout).unwrap();
+        let t2_res = t2_done_rx.recv_timeout(timeout).unwrap();
+        h1.join().unwrap();
+        h2.join().unwrap();
+
+        t1_res.unwrap();
+        let err = t2_res.unwrap_err();
+        assert!(
+            err.contains("older than trusted") || err.contains("rollback"),
+            "expected rollback rejection, got: {err}"
+        );
+        let anchor_bytes = fs::read(&anchor_path).unwrap();
+        let final_state =
+            TrustState::restore(&fs::read(&state_path).unwrap(), &anchor_bytes, "team").unwrap();
+        assert_eq!(
+            final_state.index_revision, 2,
+            "persisted state must remain at revision 2"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sign_index_revoke_omits_revoked_plugin_from_active_list_and_verifies() {
+        let tmp = RaiiTempDir::new("sign-revoke");
+        let key_dir = tmp.path().join("keys");
+        let catalog = tmp.path().join("catalog");
+        let root_key = key_dir.join("root.key");
+        let catalog_key = key_dir.join("catalog.key");
+        let root_sk = ed25519_dalek::SigningKey::from_bytes(&[13; 32]);
+        let catalog_sk = ed25519_dalek::SigningKey::from_bytes(&[14; 32]);
+        write_private_key(&root_key, &KeyFile::from_signing_key(&root_sk)).unwrap();
+        write_private_key(&catalog_key, &KeyFile::from_signing_key(&catalog_sk)).unwrap();
+
+        cmd_init_root(&strs(&[
+            "--root-key",
+            root_key.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--repository",
+            "repo",
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+        ]))
+        .unwrap();
+
+        let stage = tmp.path().join("stage");
+        let wasm_a = b"\0asm\x01\0\0\0plugin-a".to_vec();
+        let wasm_b = b"\0asm\x01\0\0\0plugin-b".to_vec();
+        fs::create_dir_all(stage.join("dist")).unwrap();
+        fs::write(stage.join("dist/org.example.a-1.0.0.wasm"), &wasm_a).unwrap();
+        fs::write(stage.join("dist/org.example.b-1.0.0.wasm"), &wasm_b).unwrap();
+        fs::write(
+            stage.join("stage.json"),
+            serde_json::to_string_pretty(&Stage {
+                plugins: vec![
+                    sample_plugin_entry("org.example.a", "1.0.0", &wasm_a),
+                    sample_plugin_entry("org.example.b", "1.0.0", &wasm_b),
+                ],
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Revision 1 publishes both plugins.
+        cmd_sign_index(&strs(&[
+            "--stage",
+            stage.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+            "--channel",
+            "team",
+        ]))
+        .unwrap();
+
+        // Revision 2 revokes org.example.b@1.0.0 while stage.json still lists both plugins.
+        cmd_sign_index(&strs(&[
+            "--stage",
+            stage.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+            "--channel",
+            "team",
+            "--revoke",
+            "org.example.b:1.0.0:security-issue",
+        ]))
+        .unwrap();
+
+        let state_path = tmp.path().join("state.json");
+        cmd_verify(&strs(&[
+            "--anchor",
+            catalog.join("trust-anchor.json").to_str().unwrap(),
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+            "--channel",
+            "team",
+            "--state",
+            state_path.to_str().unwrap(),
+            "--write-state",
+        ]))
+        .unwrap();
+
+        let index = parse_index_document(&fs::read(catalog.join("index.json")).unwrap()).unwrap();
+        assert_eq!(index.signed.revision, 2);
+        assert_eq!(index.signed.plugins.len(), 1);
+        assert_eq!(index.signed.plugins[0].id, "org.example.a");
+        assert_eq!(index.signed.revoked.len(), 1);
+        assert_eq!(index.signed.revoked[0].id, "org.example.b");
+        assert_eq!(index.signed.revoked[0].versions, vec!["1.0.0"]);
+
+        let anchor = fs::read(catalog.join("trust-anchor.json")).unwrap();
+        let state = TrustState::restore(&fs::read(&state_path).unwrap(), &anchor, "team").unwrap();
+        assert_eq!(
+            state.install_status("org.example.b", "1.0.0", &sha256_hex(&wasm_b)),
+            InstallStatus::Revoked {
+                reason: "security-issue".into()
+            }
+        );
+        assert_eq!(
+            state.install_status("org.example.a", "1.0.0", &sha256_hex(&wasm_a)),
+            InstallStatus::Allowed
+        );
+
+        // Wildcard revocation omits org.example.a as well.
+        cmd_sign_index(&strs(&[
+            "--stage",
+            stage.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+            "--channel",
+            "team",
+            "--revoke",
+            "org.example.a:*:sunset",
+        ]))
+        .unwrap();
+        let index3 = parse_index_document(&fs::read(catalog.join("index.json")).unwrap()).unwrap();
+        assert_eq!(index3.signed.revision, 3);
+        assert!(index3.signed.plugins.is_empty());
+        assert_eq!(index3.signed.revoked.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_preserve_from_keeps_published_bytes_and_builds_bumped_versions() {
+        let tmp = RaiiTempDir::new("stage-preserve-from");
+        let key_dir = tmp.path().join("keys");
+        let catalog = tmp.path().join("catalog");
+        let root_key = key_dir.join("root.key");
+        let catalog_key = key_dir.join("catalog.key");
+        let root_sk = ed25519_dalek::SigningKey::from_bytes(&[15; 32]);
+        let catalog_sk = ed25519_dalek::SigningKey::from_bytes(&[16; 32]);
+        write_private_key(&root_key, &KeyFile::from_signing_key(&root_sk)).unwrap();
+        write_private_key(&catalog_key, &KeyFile::from_signing_key(&catalog_sk)).unwrap();
+
+        cmd_init_root(&strs(&[
+            "--root-key",
+            root_key.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--repository",
+            "repo",
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+        ]))
+        .unwrap();
+
+        // Publish an existing catalog with org.example.keep@1.0.0 and org.example.bump@1.0.0.
+        let init_stage = tmp.path().join("init-stage");
+        let published_keep_wasm = b"\0asm\x01\0\0\0immutable-keep-v1".to_vec();
+        let published_bump_wasm = b"\0asm\x01\0\0\0old-bump-v1".to_vec();
+        fs::create_dir_all(init_stage.join("dist")).unwrap();
+        fs::write(
+            init_stage.join("dist/org.example.keep-1.0.0.wasm"),
+            &published_keep_wasm,
+        )
+        .unwrap();
+        fs::write(
+            init_stage.join("dist/org.example.bump-1.0.0.wasm"),
+            &published_bump_wasm,
+        )
+        .unwrap();
+        fs::write(
+            init_stage.join("stage.json"),
+            serde_json::to_string_pretty(&Stage {
+                plugins: vec![
+                    sample_plugin_entry("org.example.keep", "1.0.0", &published_keep_wasm),
+                    sample_plugin_entry("org.example.bump", "1.0.0", &published_bump_wasm),
+                ],
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        cmd_sign_index(&strs(&[
+            "--stage",
+            init_stage.to_str().unwrap(),
+            "--catalog-key",
+            catalog_key.to_str().unwrap(),
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+            "--channel",
+            "team",
+        ]))
+        .unwrap();
+
+        // Build a synthetic workspace: keep stays at 1.0.0, bump is bumped to 2.0.0.
+        let workspace = tmp.path().join("ws");
+        let write_plugin = |folder: &str, id: &str, pkg: &str, version: &str, allow: &str| {
+            let pdir = workspace.join("plugins").join(folder);
+            fs::create_dir_all(&pdir).unwrap();
+            fs::write(
+                pdir.join("Cargo.toml"),
+                format!("[package]\nname = \"{pkg}\"\nversion = \"{version}\"\n"),
+            )
+            .unwrap();
+            fs::write(
+                pdir.join("manifest.json"),
+                serde_json::json!({
+                    "id": id,
+                    "name": format!("Plugin {id}"),
+                    "version": version,
+                    "contractVersion": "1.0",
+                    "minHostVersion": "0.1.0",
+                    "universes": ["music"],
+                    "capabilities": ["lyrics"],
+                    "httpAllowlist": [allow],
+                    "requiredHostImports": ["extism:host/env/alloc"]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        write_plugin(
+            "keep",
+            "org.example.keep",
+            "plugin-keep",
+            "1.0.0",
+            "example.org",
+        );
+        write_plugin(
+            "bump",
+            "org.example.bump",
+            "plugin-bump",
+            "2.0.0",
+            "example.org",
+        );
+
+        let out_stage = tmp.path().join("out-stage");
+        let fresh_bump_wasm = b"\0asm\x01\0\0\0fresh-bump-v2".to_vec();
+        let mut built_pkgs = Vec::new();
+        cmd_stage_with(
+            &strs(&[
+                "--workspace",
+                workspace.to_str().unwrap(),
+                "--out",
+                out_stage.to_str().unwrap(),
+                "--preserve-from",
+                catalog.to_str().unwrap(),
+            ]),
+            |_ws, pkg, _file, _dist, _skip| {
+                built_pkgs.push(pkg.to_string());
+                Ok(fresh_bump_wasm.clone())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            built_pkgs,
+            vec!["plugin-bump"],
+            "unchanged id@version must be preserved without rebuilding"
+        );
+        assert_eq!(
+            fs::read(out_stage.join("dist/org.example.keep-1.0.0.wasm")).unwrap(),
+            published_keep_wasm
+        );
+        assert_eq!(
+            fs::read(out_stage.join("dist/org.example.bump-2.0.0.wasm")).unwrap(),
+            fresh_bump_wasm
+        );
+        let staged: Stage =
+            serde_json::from_slice(&fs::read(out_stage.join("stage.json")).unwrap()).unwrap();
+        assert_eq!(staged.plugins.len(), 2);
+        let kept = staged
+            .plugins
+            .iter()
+            .find(|p| p.id == "org.example.keep")
+            .unwrap();
+        assert_eq!(kept.sha256, sha256_hex(&published_keep_wasm));
+        let bumped = staged
+            .plugins
+            .iter()
+            .find(|p| p.id == "org.example.bump")
+            .unwrap();
+        assert_eq!(bumped.version, "2.0.0");
+        assert_eq!(bumped.sha256, sha256_hex(&fresh_bump_wasm));
+
+        // Mutating manifest metadata without bumping version must be rejected.
+        write_plugin(
+            "keep",
+            "org.example.keep",
+            "plugin-keep",
+            "1.0.0",
+            "other.org",
+        );
+        let err = cmd_stage_with(
+            &strs(&[
+                "--workspace",
+                workspace.to_str().unwrap(),
+                "--out",
+                out_stage.to_str().unwrap(),
+                "--preserve-from",
+                catalog.to_str().unwrap(),
+            ]),
+            |_ws, _pkg, _file, _dist, _skip| Ok(fresh_bump_wasm.clone()),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("bump the plugin version"),
+            "expected version-bump error on manifest drift, got: {err}"
+        );
     }
 }

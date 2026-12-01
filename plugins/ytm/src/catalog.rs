@@ -31,11 +31,7 @@ fn is_id_char(b: u8) -> bool {
 }
 
 fn is_safe_token_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b'-' | b'_' | b'=' | b'%' | b'.' | b'+' | b'/' | b'~'
-        )
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'%' | b'.' | b'+' | b'/' | b'~')
 }
 
 fn validate_optional_locale(locale: Option<&str>) -> Result<(), ContractError> {
@@ -170,14 +166,13 @@ fn resolve_hl_gl(locale: Option<&str>) -> (&str, &str) {
         return ("en", "US");
     };
     if let Some((lang, region)) = raw.split_once('-').or_else(|| raw.split_once('_')) {
-        let hl = if !lang.is_empty()
-            && lang.len() <= 8
-            && lang.bytes().all(|b| b.is_ascii_alphabetic())
-        {
-            lang
-        } else {
-            "en"
-        };
+        let hl =
+            if !lang.is_empty() && lang.len() <= 8 && lang.bytes().all(|b| b.is_ascii_alphabetic())
+            {
+                lang
+            } else {
+                "en"
+            };
         let gl = if region.len() == 2 && region.bytes().all(|b| b.is_ascii_uppercase()) {
             region
         } else {
@@ -426,7 +421,10 @@ struct ContinuationEntry {
 
 #[derive(Deserialize, Default)]
 struct NextContinuationData {
-    #[serde(default, deserialize_with = "bounded_string::<_, MAX_CONTINUATION_BYTES>")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_string::<_, MAX_CONTINUATION_BYTES>"
+    )]
     continuation: Option<String>,
 }
 
@@ -510,7 +508,10 @@ struct ContinuationEndpoint {
 
 #[derive(Deserialize, Default)]
 struct ContinuationCommand {
-    #[serde(default, deserialize_with = "bounded_string::<_, MAX_CONTINUATION_BYTES>")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_string::<_, MAX_CONTINUATION_BYTES>"
+    )]
     token: Option<String>,
 }
 
@@ -648,14 +649,13 @@ fn decode_browse_response(body: &[u8]) -> Result<BrowseResponse, ContractError> 
     if let Some(err) = &parsed.error {
         return match err.code {
             Some(404) => {
-                Err(ContractError::no_match("Catalog item not found").with_provider_code("HTTP_404"))
+                Err(ContractError::no_match("Catalog item not found")
+                    .with_provider_code("HTTP_404"))
             }
             Some(c @ (401 | 403)) => Err(ContractError::unavailable("Catalog item unavailable")
                 .with_provider_code(format!("HTTP_{c}"))),
-            Some(429) => Err(
-                ContractError::rate_limited("Catalog rate limited", None)
-                    .with_provider_code("HTTP_429"),
-            ),
+            Some(429) => Err(ContractError::rate_limited("Catalog rate limited", None)
+                .with_provider_code("HTTP_429")),
             Some(c) => Err(ContractError::transient("Upstream catalog error")
                 .with_provider_code(format!("HTTP_{c}"))),
             None => Err(ContractError::transient("Upstream catalog error")),
@@ -772,7 +772,8 @@ fn extract_continuation_token(entries: &[ContinuationEntry]) -> Option<String> {
 }
 
 fn extract_continuation_item_token(item: Option<&ContinuationItem>) -> Option<String> {
-    item?.continuation_endpoint
+    item?
+        .continuation_endpoint
         .as_ref()?
         .continuation_command
         .as_ref()?
@@ -1032,7 +1033,10 @@ struct TrackDefaults<'a> {
     fallback_track_number: Option<u32>,
 }
 
-fn parse_catalog_track(item: CatalogListItem, defaults: &TrackDefaults<'_>) -> Option<CatalogTrack> {
+fn parse_catalog_track(
+    item: CatalogListItem,
+    defaults: &TrackDefaults<'_>,
+) -> Option<CatalogTrack> {
     let (video_id, music_video_type) = extract_list_item_video_id_and_type(&item);
     let provider_id = video_id?;
 
@@ -1394,7 +1398,8 @@ fn extract_artists_and_ids_from_runs(
 }
 
 fn extract_year_from_runs(runs: Option<&CatalogTextRuns>) -> Option<u32> {
-    runs?.runs
+    runs?
+        .runs
         .iter()
         .filter_map(|r| r.text.as_deref())
         .find_map(parse_year)
@@ -1502,36 +1507,36 @@ fn parse_catalog_album_response(
 
     let header = top_header.ok_or_else(|| ContractError::malformed("CATALOG_ALBUM_MALFORMED"))?;
 
-    let (title, artists, artist_ids, year, artwork_url, mut description) =
-        if let Some(h) = header.music_responsive_header_renderer {
-            let title = join_runs(h.title.as_ref(), MAX_TEXT_BYTES)
-                .ok_or_else(|| ContractError::malformed("CATALOG_ALBUM_MALFORMED"))?;
-            let (mut artists, mut artist_ids) =
-                extract_artists_and_ids_from_runs(h.strapline_text_one.as_ref(), true);
-            if artists.is_empty() {
-                let (sub_artists, sub_ids) =
-                    extract_artists_and_ids_from_runs(h.subtitle.as_ref(), false);
-                artists = sub_artists;
-                artist_ids = sub_ids;
-            }
-            let year = extract_year_from_runs(h.subtitle.as_ref())
-                .or_else(|| extract_year_from_runs(h.second_subtitle.as_ref()));
-            let artwork_url = extract_catalog_artwork(h.thumbnail.as_ref());
-            let description = extract_description(h.description.as_ref());
-            (title, artists, artist_ids, year, artwork_url, description)
-        } else if let Some(h) = header.music_detail_header_renderer {
-            let title = join_runs(h.title.as_ref(), MAX_TEXT_BYTES)
-                .ok_or_else(|| ContractError::malformed("CATALOG_ALBUM_MALFORMED"))?;
-            let (artists, artist_ids) =
-                extract_artists_and_ids_from_runs(h.subtitle.as_ref(), true);
-            let year = extract_year_from_runs(h.subtitle.as_ref())
-                .or_else(|| extract_year_from_runs(h.second_subtitle.as_ref()));
-            let artwork_url = extract_catalog_artwork(h.thumbnail.as_ref());
-            let description = extract_description(h.description.as_ref());
-            (title, artists, artist_ids, year, artwork_url, description)
-        } else {
-            return Err(ContractError::malformed("CATALOG_ALBUM_MALFORMED"));
-        };
+    let (title, artists, artist_ids, year, artwork_url, mut description) = if let Some(h) =
+        header.music_responsive_header_renderer
+    {
+        let title = join_runs(h.title.as_ref(), MAX_TEXT_BYTES)
+            .ok_or_else(|| ContractError::malformed("CATALOG_ALBUM_MALFORMED"))?;
+        let (mut artists, mut artist_ids) =
+            extract_artists_and_ids_from_runs(h.strapline_text_one.as_ref(), true);
+        if artists.is_empty() {
+            let (sub_artists, sub_ids) =
+                extract_artists_and_ids_from_runs(h.subtitle.as_ref(), false);
+            artists = sub_artists;
+            artist_ids = sub_ids;
+        }
+        let year = extract_year_from_runs(h.subtitle.as_ref())
+            .or_else(|| extract_year_from_runs(h.second_subtitle.as_ref()));
+        let artwork_url = extract_catalog_artwork(h.thumbnail.as_ref());
+        let description = extract_description(h.description.as_ref());
+        (title, artists, artist_ids, year, artwork_url, description)
+    } else if let Some(h) = header.music_detail_header_renderer {
+        let title = join_runs(h.title.as_ref(), MAX_TEXT_BYTES)
+            .ok_or_else(|| ContractError::malformed("CATALOG_ALBUM_MALFORMED"))?;
+        let (artists, artist_ids) = extract_artists_and_ids_from_runs(h.subtitle.as_ref(), true);
+        let year = extract_year_from_runs(h.subtitle.as_ref())
+            .or_else(|| extract_year_from_runs(h.second_subtitle.as_ref()));
+        let artwork_url = extract_catalog_artwork(h.thumbnail.as_ref());
+        let description = extract_description(h.description.as_ref());
+        (title, artists, artist_ids, year, artwork_url, description)
+    } else {
+        return Err(ContractError::malformed("CATALOG_ALBUM_MALFORMED"));
+    };
 
     let mut tracks = Vec::new();
     for section in sections {
@@ -1779,11 +1784,7 @@ fn parse_catalog_playlist_response(
     for action in parsed.on_response_received_actions {
         if let Some(append) = action.append_continuation_items_action {
             found_continuation_container = true;
-            parse_playlist_track_entries(
-                append.continuation_items,
-                &mut tracks,
-                &mut continuation,
-            );
+            parse_playlist_track_entries(append.continuation_items, &mut tracks, &mut continuation);
         }
     }
 
@@ -2090,7 +2091,10 @@ mod tests {
         assert_eq!(s1.items.len(), 1);
         assert_eq!(s1.items[0].provider_id, "BSTsnWoslP4");
         assert_eq!(s1.items[0].kind, "track");
-        assert_eq!(s1.items[0].subtitle.as_deref(), Some("Queen • A Night at the Opera"));
+        assert_eq!(
+            s1.items[0].subtitle.as_deref(),
+            Some("Queen • A Night at the Opera")
+        );
         assert_eq!(
             s1.items[0].artwork_url.as_deref(),
             Some("https://lh3.googleusercontent.com/queen=w544-h544-l90-rj")
@@ -2259,7 +2263,8 @@ mod tests {
             }
         }"#;
 
-        let out = parse_catalog_album_response(responsive_body.as_bytes(), "MPREb_ram123456").unwrap();
+        let out =
+            parse_catalog_album_response(responsive_body.as_bytes(), "MPREb_ram123456").unwrap();
         assert_eq!(out.provider_id, "MPREb_ram123456");
         assert_eq!(out.title, "Random Access Memories");
         assert_eq!(out.artists, vec!["Daft Punk"]);
@@ -2278,13 +2283,19 @@ mod tests {
         assert_eq!(out.tracks[0].provider_id, "IluRBvnYMoY");
         assert_eq!(out.tracks[0].track_number, Some(1));
         assert_eq!(out.tracks[0].artists, vec!["Daft Punk"]);
-        assert_eq!(out.tracks[0].album.as_deref(), Some("Random Access Memories"));
+        assert_eq!(
+            out.tracks[0].album.as_deref(),
+            Some("Random Access Memories")
+        );
         assert_eq!(out.tracks[0].album_id.as_deref(), Some("MPREb_ram123456"));
         assert_eq!(out.tracks[0].duration_ms, Some(275_000));
         assert_eq!(out.tracks[0].artwork_url, out.artwork_url);
         // Track 2 uses explicit row artists, fallback 1-based track number, and edition hints.
         assert_eq!(out.tracks[1].track_number, Some(2));
-        assert_eq!(out.tracks[1].artists, vec!["Daft Punk", "Pharrell Williams"]);
+        assert_eq!(
+            out.tracks[1].artists,
+            vec!["Daft Punk", "Pharrell Williams"]
+        );
         let hints = out.tracks[1].edition_hints.as_ref().unwrap();
         assert_eq!(hints.radio_edit, Some(true));
         assert_eq!(hints.explicit, Some(true));
@@ -2351,7 +2362,8 @@ mod tests {
             }
         }"#;
 
-        let out2 = parse_catalog_album_response(detail_body.as_bytes(), "MPREb_discovery1").unwrap();
+        let out2 =
+            parse_catalog_album_response(detail_body.as_bytes(), "MPREb_discovery1").unwrap();
         assert_eq!(out2.title, "Discovery");
         assert_eq!(out2.year, Some(2001));
         assert_eq!(out2.artists, vec!["Daft Punk"]);
@@ -2497,11 +2509,17 @@ mod tests {
         let out = parse_catalog_artist_response(body, "UC_kRDKYrUlrbtrSiyu5Tflg").unwrap();
         assert_eq!(out.provider_id, "UC_kRDKYrUlrbtrSiyu5Tflg");
         assert_eq!(out.name, "Daft Punk");
-        assert_eq!(out.description.as_deref(), Some("French electronic music duo."));
+        assert_eq!(
+            out.description.as_deref(),
+            Some("French electronic music duo.")
+        );
         assert_eq!(out.top_tracks.len(), 1);
         assert_eq!(out.top_tracks[0].provider_id, "FGBhQbmPwH8");
         assert_eq!(out.top_tracks[0].album.as_deref(), Some("Discovery"));
-        assert_eq!(out.top_tracks[0].album_id.as_deref(), Some("MPREb_discovery1"));
+        assert_eq!(
+            out.top_tracks[0].album_id.as_deref(),
+            Some("MPREb_discovery1")
+        );
         assert_eq!(out.shelves.len(), 2);
         assert_eq!(out.shelves[0].title, "Albums");
         assert_eq!(out.shelves[0].items[0].kind, "album");

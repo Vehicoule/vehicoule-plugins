@@ -29,7 +29,7 @@ cargo test --workspace
 cargo run -p vehicoule-conformance
 
 # Stage fresh Wasm builds (wasm-opt -Oz) and run conformance on the staged bytes
-cargo run -p vehicoule-catalog -- stage --workspace . --out target/catalog-stage
+cargo run -p vehicoule-catalog -- stage --workspace . --out target/catalog-stage --preserve-from catalog
 cargo run -p vehicoule-conformance -- --stage target/catalog-stage
 ```
 
@@ -71,9 +71,9 @@ cargo run -p vehicoule-catalog -- init-root \
   --catalog-key "$HOME/.config/vehicoule/catalog-key" \
   --repository vehicoule-plugins --catalog-dir catalog
 
-# 2. Build (no secrets): build, optimize, and test exact staged bytes
+# 2. Build (no secrets): preserve already-published immutable artifacts, compile bumped versions, and test exact staged bytes
 cargo test --workspace
-cargo run -p vehicoule-catalog -- stage --workspace . --out target/catalog-stage
+cargo run -p vehicoule-catalog -- stage --workspace . --out target/catalog-stage --preserve-from catalog
 cargo run -p vehicoule-conformance -- --stage target/catalog-stage
 
 # 3. Sign (catalog key only, no cargo build): sign index and publish dist/

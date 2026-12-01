@@ -1,0 +1,30 @@
+{
+  "id": "org.vehicoule.lrclib",
+  "name": "LRCLIB Lyrics",
+  "version": "0.3.0",
+  "description": "Plain and time-synced LRC lyrics from LRCLIB matched on title, artist, album, and duration (±2 s).",
+  "license": "MIT",
+  "contractVersion": "1.0",
+  "minHostVersion": "0.1.0",
+  "universes": ["music"],
+  "capabilities": ["lyrics"],
+  "httpAllowlist": ["lrclib.net"],
+  "requiredHostImports": [
+    "extism:host/env/alloc",
+    "extism:host/env/free",
+    "extism:host/env/length",
+    "extism:host/env/length_unsafe",
+    "extism:host/env/load_u8",
+    "extism:host/env/load_u64",
+    "extism:host/env/store_u8",
+    "extism:host/env/store_u64",
+    "extism:host/env/input_length",
+    "extism:host/env/input_load_u8",
+    "extism:host/env/input_load_u64",
+    "extism:host/env/output_set",
+    "extism:host/env/error_set",
+    "extism:host/env/http_request",
+    "extism:host/env/http_status_code",
+    "extism:host/env/http_headers"
+  ]
+}

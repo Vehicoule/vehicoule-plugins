@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vehicoule.org/schemas/plugin/v1/search.schema.json",
+  "title": "Vehicoule Plugin Method: search",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1
+        },
+        "universe": {
+          "$ref": "common.schema.json#/$defs/universe",
+          "description": "A plugin rejects a universe/kind it does not cover with unsupported_format, before any network call."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "track",
+            "album",
+            "artist",
+            "playlist",
+            "video",
+            "book"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 10
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "searchItem": {
+      "type": "object",
+      "required": [
+        "providerId",
+        "kind",
+        "title"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "track",
+            "album",
+            "artist",
+            "playlist",
+            "video",
+            "book"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artists": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "album": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "isrc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"
+        },
+        "artworkUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "editionHints": {
+          "$ref": "common.schema.json#/$defs/editionHints"
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "query",
+        "items"
+      ],
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/searchItem"
+          }
+        }
+      }
+    }
+  }
+}

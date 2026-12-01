@@ -1,0 +1,13 @@
+[package]
+name = "vehicoule-contract"
+version = "1.0.0"
+edition = "2021"
+
+[features]
+default = []
+# Enables reverse serde derives and host-side envelope/manifest types without bloating Wasm guests.
+host = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }

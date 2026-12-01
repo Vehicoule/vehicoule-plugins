@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vehicoule.org/schemas/plugin/v1/lyrics.schema.json",
+  "title": "Vehicoule Plugin Method: lyrics",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": [
+        "title",
+        "artists"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artists": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "album": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "isrc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "providerId",
+        "trackName",
+        "artistName",
+        "instrumental"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trackName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artistName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "albumName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "instrumental": {
+          "type": "boolean"
+        },
+        "plainLyrics": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "syncedLyrics": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasWordSync": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vehicoule.org/schemas/plugin/v1/lyrics-search.schema.json",
+  "title": "Vehicoule Plugin Method: lyricsSearch",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": [
+        "lyricQuery"
+      ],
+      "properties": {
+        "lyricQuery": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 10
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "query",
+        "candidates"
+      ],
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/trackCandidate"
+          }
+        }
+      }
+    }
+  }
+}

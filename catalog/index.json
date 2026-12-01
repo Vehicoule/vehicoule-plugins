@@ -1,0 +1,101 @@
+{
+  "signed": {
+    "type": "index",
+    "schemaVersion": 1,
+    "repository": "vehicoule-plugins",
+    "channel": "team",
+    "revision": 7,
+    "generatedAt": "2026-11-26T02:23:46Z",
+    "expires": "2026-12-26T02:23:46Z",
+    "keysVersion": 1,
+    "keysDigest": "b743c2afe31a33adb295e829cc530302965118f42f29ebc86660024d3eb40203",
+    "plugins": [
+      {
+        "id": "org.vehicoule.lrclib",
+        "name": "LRCLIB Lyrics",
+        "version": "0.3.0",
+        "contractVersion": "1.0",
+        "minHostVersion": "0.1.0",
+        "universes": [
+          "music"
+        ],
+        "capabilities": [
+          "lyrics"
+        ],
+        "allowlist": [
+          "lrclib.net"
+        ],
+        "requiredHostImports": [
+          "extism:host/env/alloc",
+          "extism:host/env/free",
+          "extism:host/env/length",
+          "extism:host/env/length_unsafe",
+          "extism:host/env/load_u8",
+          "extism:host/env/load_u64",
+          "extism:host/env/store_u8",
+          "extism:host/env/store_u64",
+          "extism:host/env/input_length",
+          "extism:host/env/input_load_u8",
+          "extism:host/env/input_load_u64",
+          "extism:host/env/output_set",
+          "extism:host/env/error_set",
+          "extism:host/env/http_request",
+          "extism:host/env/http_status_code",
+          "extism:host/env/http_headers"
+        ],
+        "sha256": "f83c623e444b29b3c96c0601a7463594fbcd58b5bc1c28bc3eb13eaefca2c53d",
+        "size": 156984,
+        "url": "dist/org.vehicoule.lrclib-0.3.0.wasm"
+      },
+      {
+        "id": "org.vehicoule.ytm",
+        "name": "YouTube Music",
+        "version": "0.3.8",
+        "contractVersion": "1.0",
+        "minHostVersion": "0.1.0",
+        "universes": [
+          "music"
+        ],
+        "capabilities": [
+          "candidates",
+          "resolve-stream",
+          "lyrics-search",
+          "search"
+        ],
+        "allowlist": [
+          "*.youtube.com",
+          "*.googlevideo.com"
+        ],
+        "requiredHostImports": [
+          "extism:host/env/alloc",
+          "extism:host/env/free",
+          "extism:host/env/length",
+          "extism:host/env/length_unsafe",
+          "extism:host/env/load_u8",
+          "extism:host/env/load_u64",
+          "extism:host/env/store_u8",
+          "extism:host/env/store_u64",
+          "extism:host/env/input_length",
+          "extism:host/env/input_load_u8",
+          "extism:host/env/input_load_u64",
+          "extism:host/env/output_set",
+          "extism:host/env/error_set",
+          "extism:host/env/http_request",
+          "extism:host/env/http_status_code",
+          "extism:host/env/http_headers"
+        ],
+        "sha256": "0639487379143fdf685dd50c250773a641d49c87a45ceb7be94138b07de90b14",
+        "size": 312003,
+        "url": "dist/org.vehicoule.ytm-0.3.8.wasm"
+      }
+    ],
+    "revoked": []
+  },
+  "signatures": [
+    {
+      "keyId": "09ae9f17f6abf9f3",
+      "alg": "ed25519",
+      "sig": "32YlRXYkzAaRyQOGdTRx/4uJ7BLlgSIum4eOk1ZtqSSOAF5XAw0J9AIIRTlzKKyiof37cUm3YRB7KcYQGkNOAA=="
+    }
+  ]
+}

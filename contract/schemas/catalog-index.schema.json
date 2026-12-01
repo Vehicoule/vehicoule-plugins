@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vehicoule.org/schemas/plugin/v1/catalog-index.schema.json",
+  "title": "Vehicoule Signed Plugin Catalog Index",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "signed",
+    "signatures"
+  ],
+  "properties": {
+    "signed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "schemaVersion",
+        "repository",
+        "channel",
+        "revision",
+        "generatedAt",
+        "expires",
+        "keysVersion",
+        "keysDigest",
+        "plugins",
+        "revoked"
+      ],
+      "properties": {
+        "type": {
+          "const": "index"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        },
+        "channel": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "generatedAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "format": "date-time"
+        },
+        "expires": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "format": "date-time",
+          "description": "At most 35 days after generatedAt."
+        },
+        "keysVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Version of the keys.json this index was signed under."
+        },
+        "keysDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 of that keys.json signing message."
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "version",
+              "contractVersion",
+              "minHostVersion",
+              "universes",
+              "capabilities",
+              "allowlist",
+              "requiredHostImports",
+              "sha256",
+              "size",
+              "url"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "version": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+              },
+              "contractVersion": {
+                "type": "string",
+                "pattern": "^1\\.(0|[1-9][0-9]*)$"
+              },
+              "minHostVersion": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+              },
+              "universes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "common.schema.json#/$defs/universe"
+                },
+                "uniqueItems": true
+              },
+              "capabilities": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "common.schema.json#/$defs/capability"
+                },
+                "uniqueItems": true
+              },
+              "allowlist": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/hostPattern"
+                },
+                "uniqueItems": true,
+                "maxItems": 32
+              },
+              "requiredHostImports": {
+                "type": "array",
+                "uniqueItems": true,
+                "maxItems": 64,
+                "items": {
+                  "type": "string",
+                  "pattern": "^extism:host/env/[a-z0-9_]{1,64}$"
+                }
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8388608
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^dist/[a-z0-9][a-z0-9._-]{1,63}-[0-9][0-9A-Za-z.+-]{0,63}\\.wasm$",
+                "description": "Exactly dist/<id>-<version>.wasm, relative to the catalog."
+              }
+            }
+          },
+          "maxItems": 64
+        },
+        "revoked": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "versions",
+              "reason",
+              "revokedAt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+              },
+              "versions": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "revokedAt": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "format": "date-time"
+              }
+            }
+          }
+        }
+      }
+    },
+    "signatures": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "keyId",
+          "alg",
+          "sig"
+        ],
+        "properties": {
+          "keyId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          },
+          "alg": {
+            "const": "ed25519"
+          },
+          "sig": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9+/]{86}==$"
+          }
+        }
+      }
+    }
+  },
+  "$comment": "Signed documents follow canonical JSON profile v1 (README: Signed catalog); verifiers also reject duplicate members, nulls, floats and integers above 2^53-1, which JSON Schema cannot express."
+}

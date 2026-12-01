@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vehicoule-contract",
+    "crates/vehicoule-trust",
+    "plugins/ytm",
+    "plugins/lrclib",
+    "conformance/probe-plugin",
+    "conformance/runner",
+    "catalog/tool",
+]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

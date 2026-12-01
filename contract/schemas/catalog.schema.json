@@ -1,0 +1,423 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vehicoule.org/schemas/plugin/v1/catalog.schema.json",
+  "title": "Vehicoule Catalog Method Payloads (Contract 1.1)",
+  "$defs": {
+    "itemKind": {
+      "type": "string",
+      "enum": [
+        "track",
+        "album",
+        "artist",
+        "playlist",
+        "video",
+        "channel",
+        "book",
+        "author",
+        "series"
+      ]
+    },
+    "catalogItemRef": {
+      "type": "object",
+      "required": [
+        "providerId",
+        "kind",
+        "title"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/itemKind"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subtitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "artworkUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "explicit": {
+          "type": "boolean"
+        }
+      }
+    },
+    "catalogTrack": {
+      "type": "object",
+      "required": [
+        "providerId",
+        "title",
+        "artists"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artists": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "album": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "albumId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trackNumber": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "discNumber": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "durationMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "isrc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"
+        },
+        "artworkUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "editionHints": {
+          "$ref": "common.schema.json#/$defs/editionHints"
+        }
+      }
+    },
+    "catalogShelf": {
+      "type": "object",
+      "required": [
+        "title",
+        "items"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subtitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogItemRef"
+          }
+        }
+      }
+    },
+    "homeInput": {
+      "type": "object",
+      "properties": {
+        "universe": {
+          "$ref": "common.schema.json#/$defs/universe"
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "continuation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "homeOutput": {
+      "type": "object",
+      "required": [
+        "shelves"
+      ],
+      "properties": {
+        "shelves": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogShelf"
+          }
+        },
+        "continuation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "albumInput": {
+      "type": "object",
+      "required": [
+        "providerId"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "albumOutput": {
+      "type": "object",
+      "required": [
+        "providerId",
+        "title",
+        "artists",
+        "tracks"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artists": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "artistIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "year": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "artworkUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogTrack"
+          }
+        }
+      }
+    },
+    "artistInput": {
+      "type": "object",
+      "required": [
+        "providerId"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "artistOutput": {
+      "type": "object",
+      "required": [
+        "providerId",
+        "name",
+        "topTracks",
+        "shelves"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artworkUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topTracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogTrack"
+          }
+        },
+        "shelves": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogShelf"
+          }
+        }
+      }
+    },
+    "playlistInput": {
+      "type": "object",
+      "required": [
+        "providerId"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "continuation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "playlistOutput": {
+      "type": "object",
+      "required": [
+        "providerId",
+        "title",
+        "tracks"
+      ],
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "author": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "artworkUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trackCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogTrack"
+          }
+        },
+        "continuation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "signed": {
+    "type": "keys",
+    "schemaVersion": 1,
+    "repository": "vehicoule-plugins",
+    "version": 1,
+    "expires": "2027-11-24T05:08:15Z",
+    "keys": [
+      {
+        "keyId": "0f26a2559f0b03fc",
+        "alg": "ed25519",
+        "publicKey": "g7M6I889iSC47Bttz/lLb/0k2jKu5X6UKE4A9LzOvhM=",
+        "role": "root",
+        "label": "root-1"
+      },
+      {
+        "keyId": "09ae9f17f6abf9f3",
+        "alg": "ed25519",
+        "publicKey": "0c9pX+5+ezp7WHqbH6/jt5D0efkZrKRb79hj8n6BqDs=",
+        "role": "catalog",
+        "label": "catalog-1"
+      }
+    ],
+    "revokedKeyIds": []
+  },
+  "signatures": [
+    {
+      "keyId": "0f26a2559f0b03fc",
+      "alg": "ed25519",
+      "sig": "SynTwI16d14xf68iz2ojgpBMeEKtNNNjJmNyXVws9HyFifily9a7+3huzY10FoZCeoaOeo3qqEQo5FmFo5KHCw=="
+    }
+  ]
+}

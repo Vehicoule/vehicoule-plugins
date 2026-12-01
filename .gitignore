@@ -1,0 +1,13 @@
+/target/
+/conformance/.gradle/
+/conformance/build/
+*.key
+*signing-key*
+*-key
+.publish.lock
+
+.DS_Store
+node_modules/
+.gradle/
+build/
+.kotlin/

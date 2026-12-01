@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-and-conformance:
+    name: Rust, Schemas & Conformance
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Validate JSON Schemas
+        run: |
+          for f in contract/schemas/*.json; do
+            python3 -m json.tool "$f" >/dev/null
+          done
+
+      - name: Check Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Run conformance against signed catalog
+        run: cargo run -p vehicoule-conformance
+
+      - name: Stage plugins and verify conformance on staged Wasm
+        run: |
+          cargo run -p vehicoule-catalog -- stage --workspace . --out target/catalog-stage
+          cargo run -p vehicoule-conformance -- --stage target/catalog-stage

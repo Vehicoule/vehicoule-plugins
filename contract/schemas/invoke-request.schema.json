@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vehicoule.org/schemas/plugin/v1/invoke-request.schema.json",
+  "title": "Vehicoule Plugin Invoke Request",
+  "type": "object",
+  "required": [
+    "contractVersion",
+    "method",
+    "params"
+  ],
+  "properties": {
+    "contractVersion": {
+      "type": "string",
+      "pattern": "^1\\.(0|[1-9][0-9]*)$",
+      "description": "1.min(hostMinor, pluginMinor)."
+    },
+    "method": {
+      "type": "string",
+      "enum": [
+        "manifest",
+        "search",
+        "candidates",
+        "resolve",
+        "lyrics",
+        "lyricsSearch",
+        "warmUp",
+        "catalogHome",
+        "catalogAlbum",
+        "catalogArtist",
+        "catalogPlaylist"
+      ]
+    },
+    "params": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "manifest"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "search"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "search.schema.json#/$defs/input"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "candidates"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "candidates.schema.json#/$defs/input"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "resolve"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "resolve.schema.json#/$defs/input"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "lyrics"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "lyrics.schema.json#/$defs/input"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "lyricsSearch"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "lyrics-search.schema.json#/$defs/input"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "warmUp"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "warm-up.schema.json#/$defs/input"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "catalogHome"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "catalog.schema.json#/$defs/homeInput"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "catalogAlbum"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "catalog.schema.json#/$defs/albumInput"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "catalogArtist"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "catalog.schema.json#/$defs/artistInput"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "catalogPlaylist"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "$ref": "catalog.schema.json#/$defs/playlistInput"
+          }
+        }
+      }
+    }
+  ]
+}

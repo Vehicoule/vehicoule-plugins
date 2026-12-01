@@ -1,0 +1,30 @@
+{
+  "id": "org.vehicoule.ytm",
+  "name": "YouTube Music",
+  "version": "0.4.0",
+  "description": "YouTube Music catalog browsing, playback candidates, stream resolution (visionOS / android_vr), and lyric-line search.",
+  "license": "MIT",
+  "contractVersion": "1.1",
+  "minHostVersion": "0.1.0",
+  "universes": ["music"],
+  "capabilities": ["candidates", "resolve-stream", "lyrics-search", "search", "catalog"],
+  "httpAllowlist": ["*.youtube.com", "*.googlevideo.com"],
+  "requiredHostImports": [
+    "extism:host/env/alloc",
+    "extism:host/env/free",
+    "extism:host/env/length",
+    "extism:host/env/length_unsafe",
+    "extism:host/env/load_u8",
+    "extism:host/env/load_u64",
+    "extism:host/env/store_u8",
+    "extism:host/env/store_u64",
+    "extism:host/env/input_length",
+    "extism:host/env/input_load_u8",
+    "extism:host/env/input_load_u64",
+    "extism:host/env/output_set",
+    "extism:host/env/error_set",
+    "extism:host/env/http_request",
+    "extism:host/env/http_status_code",
+    "extism:host/env/http_headers"
+  ]
+}

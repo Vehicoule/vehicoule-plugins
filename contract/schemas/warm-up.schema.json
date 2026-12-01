@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vehicoule.org/schemas/plugin/v1/warm-up.schema.json",
+  "title": "Vehicoule Plugin Method: warmUp",
+  "$defs": {
+    "input": {
+      "type": "object"
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "warmed",
+        "cached"
+      ],
+      "properties": {
+        "warmed": {
+          "type": "boolean"
+        },
+        "cached": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

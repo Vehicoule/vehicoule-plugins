@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vehicoule.org/schemas/plugin/v1/catalog-keys.schema.json",
+  "title": "Vehicoule signed catalog root document (keys.json)",
+  "$comment": "Signed documents follow canonical JSON profile v1 (README: Signed catalog); verifiers also reject duplicate members, nulls, floats and integers above 2^53-1, which JSON Schema cannot express.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "signed",
+    "signatures"
+  ],
+  "properties": {
+    "signed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "schemaVersion",
+        "repository",
+        "version",
+        "expires",
+        "keys",
+        "revokedKeyIds"
+      ],
+      "properties": {
+        "type": {
+          "const": "keys"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "expires": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "format": "date-time"
+        },
+        "keys": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "keyId",
+              "alg",
+              "publicKey",
+              "role"
+            ],
+            "properties": {
+              "keyId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}$"
+              },
+              "alg": {
+                "const": "ed25519"
+              },
+              "publicKey": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9+/]{43}=$"
+              },
+              "role": {
+                "enum": [
+                  "root",
+                  "catalog"
+                ],
+                "description": "One role per key: the offline root key signs keys.json, the catalog key signs index.json."
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          }
+        },
+        "revokedKeyIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          }
+        }
+      }
+    },
+    "signatures": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "keyId",
+          "alg",
+          "sig"
+        ],
+        "properties": {
+          "keyId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          },
+          "alg": {
+            "const": "ed25519"
+          },
+          "sig": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9+/]{86}==$"
+          }
+        }
+      }
+    }
+  }
+}

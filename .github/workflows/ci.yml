@@ -34,10 +34,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Validate JSON Schemas
-        run: |
-          for f in contract/schemas/*.json; do
-            python3 -m json.tool "$f" >/dev/null
-          done
+        run: python3 scripts/validate-schemas.py
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
       - name: Check Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -48,7 +48,12 @@ jobs:
       - name: Run conformance against signed catalog
         run: cargo run -p vehicoule-conformance
 
-      - name: Stage plugins and verify conformance on staged Wasm
+      - name: Stage plugins freshly and verify conformance on staged Wasm
         run: |
           cargo run -p vehicoule-catalog -- stage --workspace . --out target/catalog-stage
           cargo run -p vehicoule-conformance -- --stage target/catalog-stage
+
+      - name: Verify --preserve-from catalog staging and conformance
+        run: |
+          cargo run -p vehicoule-catalog -- stage --workspace . --out target/catalog-stage-preserved --preserve-from catalog --skip-build
+          cargo run -p vehicoule-conformance -- --stage target/catalog-stage-preserved

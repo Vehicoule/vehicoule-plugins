@@ -8,7 +8,14 @@
   "minHostVersion": "0.1.0",
   "universes": ["music"],
   "capabilities": ["candidates", "resolve-stream", "lyrics-search", "search", "catalog"],
-  "httpAllowlist": ["*.youtube.com", "*.googlevideo.com"],
+  "httpAllowlist": [
+    "*.youtube.com",
+    "*.googlevideo.com",
+    "lh3.googleusercontent.com",
+    "yt3.googleusercontent.com",
+    "yt3.ggpht.com",
+    "*.ytimg.com"
+  ],
   "requiredHostImports": [
     "extism:host/env/alloc",
     "extism:host/env/free",

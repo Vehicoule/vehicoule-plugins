@@ -311,6 +311,26 @@ fn load_fixtures(path: &Path) -> Vec<RecordedExchange> {
         .collect()
 }
 
+fn https_url_matches_allowlist(url: &str, allowlist: &[String]) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return false;
+    }
+    let host = authority.trim_end_matches('.').to_ascii_lowercase();
+    allowlist.iter().any(|pattern| {
+        let p = pattern.to_ascii_lowercase();
+        if let Some(base) = p.strip_prefix("*.") {
+            let suffix = format!(".{base}");
+            host.len() > suffix.len() && host.ends_with(&suffix)
+        } else {
+            host == p
+        }
+    })
+}
+
 fn invoke_json(
     store: &mut Store<RunnerState>,
     func: &wasmi::TypedFunc<(), i32>,
@@ -400,10 +420,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             false,
         );
         assert!(m_env.ok, "{}: manifest failed", entry.id);
-        let manifest: Manifest = serde_json::from_value(m_env.result.unwrap())?;
+        let m_result = m_env.result.unwrap();
+        let manifest_allowlist: Vec<String> = m_result["httpAllowlist"]
+            .as_array()
+            .expect("manifest httpAllowlist array")
+            .iter()
+            .map(|v| v.as_str().expect("allowlist string").to_string())
+            .collect();
+        let manifest: Manifest = serde_json::from_value(m_result)?;
         assert_eq!(manifest.id, entry.id);
         assert_eq!(manifest.version, entry.version);
         assert_eq!(manifest.contract_version, entry.contract_version);
+        assert_eq!(manifest_allowlist, entry.allowlist);
         passed += 1;
 
         // 2. Wire-version negotiation & unknown method
@@ -492,6 +520,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(env.ok, "ytm candidates failed: {:?}", env.error);
             let cands: CandidatesOutput = serde_json::from_value(env.result.unwrap())?;
             assert_eq!(cands.candidates[0].provider_id, "BSTsnWoslP4");
+            for c in &cands.candidates {
+                if let Some(ref art) = c.artwork_url {
+                    assert!(
+                        https_url_matches_allowlist(art, &entry.allowlist),
+                        "{}: candidate artwork_url {art} not in allowlist {:?}",
+                        entry.id,
+                        entry.allowlist
+                    );
+                }
+            }
             passed += 1;
 
             let res_env = invoke_json(
@@ -510,6 +548,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(res_env.ok, "ytm resolve failed: {:?}", res_env.error);
             let resolved: ResolveOutput = serde_json::from_value(res_env.result.unwrap())?;
             assert!(!resolved.streams.is_empty());
+            for s in &resolved.streams {
+                assert!(
+                    https_url_matches_allowlist(&s.url, &entry.allowlist),
+                    "{}: stream url {} not in allowlist {:?}",
+                    entry.id,
+                    s.url,
+                    entry.allowlist
+                );
+            }
             passed += 1;
 
             let srch_env = invoke_json(
@@ -531,6 +578,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(srch_env.ok, "ytm search failed: {:?}", srch_env.error);
             let srch: SearchOutput = serde_json::from_value(srch_env.result.unwrap())?;
             assert!(!srch.items.is_empty());
+            for item in &srch.items {
+                if let Some(ref art) = item.artwork_url {
+                    assert!(
+                        https_url_matches_allowlist(art, &entry.allowlist),
+                        "{}: search artwork_url {art} not in allowlist {:?}",
+                        entry.id,
+                        entry.allowlist
+                    );
+                }
+            }
             passed += 1;
         }
 

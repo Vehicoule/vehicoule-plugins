@@ -3240,4 +3240,78 @@ mod tests {
             assert_eq!(env["error"]["code"], "unsupported_format", "req={req}");
         }
     }
+
+    #[test]
+    fn manifest_http_allowlist_covers_ytm_api_stream_and_artwork_hosts() {
+        fn https_url_matches_allowlist(url: &str, allowlist: &[String]) -> bool {
+            let Some(rest) = url.strip_prefix("https://") else {
+                return false;
+            };
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+                return false;
+            }
+            let host = authority.trim_end_matches('.').to_ascii_lowercase();
+            allowlist.iter().any(|pattern| {
+                let p = pattern.to_ascii_lowercase();
+                if let Some(base) = p.strip_prefix("*.") {
+                    let suffix = format!(".{base}");
+                    host.len() > suffix.len() && host.ends_with(&suffix)
+                } else {
+                    host == p
+                }
+            })
+        }
+
+        let manifest_val: serde_json::Value = serde_json::from_str(MANIFEST_JSON).unwrap();
+        let allowlist: Vec<String> = manifest_val["httpAllowlist"]
+            .as_array()
+            .expect("manifest httpAllowlist array")
+            .iter()
+            .map(|v| v.as_str().expect("host pattern string").to_string())
+            .collect();
+        // Keep the allowlist least-privilege: never allow all of googleusercontent.com.
+        assert!(
+            !allowlist
+                .iter()
+                .any(|p| p == "*.googleusercontent.com" || p == "*"),
+            "manifest allowlist must remain least-privilege: {allowlist:?}"
+        );
+
+        let normalized_lh3 = normalize_artwork_url(
+            "https://lh3.googleusercontent.com/abc123=w226-h226-l90-rj",
+        )
+        .unwrap();
+        let normalized_ytimg =
+            normalize_artwork_url("https://i.ytimg.com/vi/BSTsnWoslP4/hqdefault.jpg").unwrap();
+
+        for allowed_url in [
+            "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            "https://www.youtube.com/sw.js_data",
+            "https://rr1---sn-4g5e6nsz.googlevideo.com/videoplayback",
+            normalized_lh3.as_str(),
+            normalized_ytimg.as_str(),
+            "https://i9.ytimg.com/s_p/PL1234/mqdefault.jpg",
+            "https://yt3.googleusercontent.com/ytc/AIdro_k123=s544-c-k-c0x00ffffff-no-rj",
+            "https://yt3.ggpht.com/ytc/AIdro_k123=s544-c-k-c0x00ffffff-no-rj",
+        ] {
+            assert!(
+                https_url_matches_allowlist(allowed_url, &allowlist),
+                "expected manifest httpAllowlist {allowlist:?} to cover {allowed_url}"
+            );
+        }
+
+        for denied_url in [
+            "https://youtube.com/watch?v=BSTsnWoslP4",
+            "https://ytimg.com/vi/BSTsnWoslP4/hqdefault.jpg",
+            "https://evil.googleusercontent.com/payload.jpg",
+            "https://example.com/art.jpg",
+            "http://lh3.googleusercontent.com/abc123=w544-h544-l90-rj",
+        ] {
+            assert!(
+                !https_url_matches_allowlist(denied_url, &allowlist),
+                "expected manifest httpAllowlist {allowlist:?} to reject {denied_url}"
+            );
+        }
+    }
 }

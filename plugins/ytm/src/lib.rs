@@ -178,6 +178,120 @@ fn map_http_status(
     }
 }
 
+pub(crate) struct HttpReply {
+    pub status_code: u16,
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+#[cfg(not(test))]
+pub(crate) fn send_http(
+    req: &HttpRequest,
+    body: Option<String>,
+    context_err: &'static str,
+) -> Result<HttpReply, ContractError> {
+    let resp = match body {
+        Some(b) => http::request::<String>(req, Some(b)),
+        None => http::request::<()>(req, None),
+    }
+    .map_err(|_| ContractError::transient(context_err))?;
+    Ok(HttpReply {
+        status_code: resp.status_code(),
+        headers: resp.headers().clone(),
+        body: resp.body(),
+    })
+}
+
+#[cfg(test)]
+mod test_http {
+    use super::*;
+    use std::cell::RefCell;
+
+    pub(crate) type MockHttpFn =
+        Box<dyn FnMut(&HttpRequest, Option<&str>) -> Result<HttpReply, ContractError>>;
+
+    struct MockHttpState {
+        called_urls: Vec<String>,
+        handler: MockHttpFn,
+    }
+
+    thread_local! {
+        static MOCK_HTTP: RefCell<Option<MockHttpState>> = const { RefCell::new(None) };
+    }
+
+    static TEST_GLOBAL_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn send_http(
+        req: &HttpRequest,
+        body: Option<String>,
+        _context_err: &'static str,
+    ) -> Result<HttpReply, ContractError> {
+        MOCK_HTTP.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let state = slot.as_mut().expect(
+                "unit test attempted HTTP outside `with_mock_http`; wrap test in `with_mock_http`",
+            );
+            state.called_urls.push(req.url.clone());
+            (state.handler)(req, body.as_deref())
+        })
+    }
+
+    pub(crate) fn with_mock_http<F, R>(
+        handler: impl FnMut(&HttpRequest, Option<&str>) -> Result<HttpReply, ContractError> + 'static,
+        f: F,
+    ) -> (R, Vec<String>)
+    where
+        F: FnOnce() -> R,
+    {
+        let _lock = TEST_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        forget_visitor_data();
+
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                forget_visitor_data();
+                MOCK_HTTP.with(|cell| {
+                    *cell.borrow_mut() = None;
+                });
+            }
+        }
+
+        MOCK_HTTP.with(|cell| {
+            *cell.borrow_mut() = Some(MockHttpState {
+                called_urls: Vec::new(),
+                handler: Box::new(handler),
+            });
+        });
+        let _guard = ResetGuard;
+        let out = f();
+        let calls = MOCK_HTTP.with(|cell| {
+            cell.borrow_mut()
+                .take()
+                .map(|s| s.called_urls)
+                .unwrap_or_default()
+        });
+        (out, calls)
+    }
+
+    pub(crate) fn deny_all_http<F, R>(f: F) -> (R, Vec<String>)
+    where
+        F: FnOnce() -> R,
+    {
+        with_mock_http(
+            |req, _| {
+                Err(ContractError::transient(format!(
+                    "unexpected HTTP request in test: {}",
+                    req.url
+                )))
+            },
+            f,
+        )
+    }
+}
+
+#[cfg(test)]
+pub(crate) use test_http::send_http;
+
 /// Returns `(visitorData, cached)`; `cached` is false when it was fetched by this call.
 fn get_visitor_data() -> Result<(String, bool), ContractError> {
     if let Ok(guard) = VISITOR_DATA.lock() {
@@ -188,10 +302,9 @@ fn get_visitor_data() -> Result<(String, bool), ContractError> {
     let req = HttpRequest::new("https://www.youtube.com/sw.js_data")
         .with_method("GET")
         .with_header("User-Agent", SAFARI_UA);
-    let resp = http::request::<()>(&req, None)
-        .map_err(|_| ContractError::transient("HTTP error fetching /sw.js_data"))?;
-    map_http_status(resp.status_code(), resp.headers(), "sw.js_data")?;
-    let vd = extract_visitor_data(resp.body().as_slice())?;
+    let resp = send_http(&req, None, "HTTP error fetching /sw.js_data")?;
+    map_http_status(resp.status_code, &resp.headers, "sw.js_data")?;
+    let vd = extract_visitor_data(&resp.body)?;
     if let Ok(mut guard) = VISITOR_DATA.lock() {
         *guard = Some(vd.clone());
     }
@@ -771,11 +884,10 @@ fn innertube_search(
         .with_header("X-Goog-FieldMask", SEARCH_FIELD_MASK)
         .with_header("User-Agent", SAFARI_UA);
 
-    let resp = http::request::<String>(&req, Some(body_str))
-        .map_err(|_| ContractError::transient("HTTP error during search"))?;
-    map_http_status(resp.status_code(), resp.headers(), "search")?;
+    let resp = send_http(&req, Some(body_str), "HTTP error during search")?;
+    map_http_status(resp.status_code, &resp.headers, "search")?;
 
-    parse_search_response(resp.body().as_slice(), limit, kind)
+    parse_search_response(&resp.body, limit, kind)
 }
 
 fn parse_search_response(
@@ -1197,11 +1309,10 @@ fn player_request(
         .with_header("X-Goog-FieldMask", PLAYER_FIELD_MASK)
         .with_header("User-Agent", ua);
 
-    let resp = http::request::<String>(&req, Some(body_str))
-        .map_err(|_| ContractError::transient("HTTP error during resolve"))?;
-    map_http_status(resp.status_code(), resp.headers(), "player")?;
+    let resp = send_http(&req, Some(body_str), "HTTP error during resolve")?;
+    map_http_status(resp.status_code, &resp.headers, "player")?;
 
-    parse_player_response(resp.body().as_slice(), client_name, video_id)
+    parse_player_response(&resp.body, client_name, video_id)
 }
 
 fn parse_player_response(
@@ -2266,38 +2377,6 @@ fn handle_warm_up(_input: WarmUpInput) -> Result<WarmUpOutput, ContractError> {
     })
 }
 
-struct MethodHandlers {
-    candidates: fn(CandidatesInput) -> Result<CandidatesOutput, ContractError>,
-    resolve: fn(ResolveInput) -> Result<ResolveOutput, ContractError>,
-    lyrics_search: fn(LyricsSearchInput) -> Result<LyricsSearchOutput, ContractError>,
-    search: fn(SearchInput) -> Result<SearchOutput, ContractError>,
-    warm_up: fn(WarmUpInput) -> Result<WarmUpOutput, ContractError>,
-    catalog_home: fn(
-        vehicoule_contract::CatalogHomeInput,
-    ) -> Result<vehicoule_contract::CatalogHomeOutput, ContractError>,
-    catalog_album: fn(
-        vehicoule_contract::CatalogAlbumInput,
-    ) -> Result<vehicoule_contract::CatalogAlbumOutput, ContractError>,
-    catalog_artist: fn(
-        vehicoule_contract::CatalogArtistInput,
-    ) -> Result<vehicoule_contract::CatalogArtistOutput, ContractError>,
-    catalog_playlist: fn(
-        vehicoule_contract::CatalogPlaylistInput,
-    ) -> Result<vehicoule_contract::CatalogPlaylistOutput, ContractError>,
-}
-
-const PROD_HANDLERS: MethodHandlers = MethodHandlers {
-    candidates: handle_candidates,
-    resolve: handle_resolve,
-    lyrics_search: handle_lyrics_search,
-    search: handle_search,
-    warm_up: handle_warm_up,
-    catalog_home: catalog::handle_catalog_home,
-    catalog_album: catalog::handle_catalog_album,
-    catalog_artist: catalog::handle_catalog_artist,
-    catalog_playlist: catalog::handle_catalog_playlist,
-};
-
 fn supports_catalog(version: &str) -> bool {
     version
         .split_once('.')
@@ -2305,15 +2384,15 @@ fn supports_catalog(version: &str) -> bool {
         .is_some_and(|(maj, min)| maj == 1 && min >= 1)
 }
 
-/// Single dispatch and wire-version gate shared by `vehicoule_invoke` and unit tests.
-fn invoke_with_handlers(input: &[u8], handlers: &MethodHandlers) -> String {
+/// Single production dispatch and wire-version gate used by `vehicoule_invoke` and unit tests.
+fn invoke_dispatch(input: &[u8]) -> String {
     dispatch_minor(input, 1, |version, method, params| match method {
         "manifest" => ok_raw_json(version, MANIFEST_JSON),
-        "candidates" => respond(version, method, params, handlers.candidates),
-        "resolve" => respond(version, method, params, handlers.resolve),
-        "lyricsSearch" => respond(version, method, params, handlers.lyrics_search),
-        "search" => respond(version, method, params, handlers.search),
-        "warmUp" => respond(version, method, params, handlers.warm_up),
+        "candidates" => respond(version, method, params, handle_candidates),
+        "resolve" => respond(version, method, params, handle_resolve),
+        "lyricsSearch" => respond(version, method, params, handle_lyrics_search),
+        "search" => respond(version, method, params, handle_search),
+        "warmUp" => respond(version, method, params, handle_warm_up),
         "catalogHome" | "catalogAlbum" | "catalogArtist" | "catalogPlaylist"
             if !supports_catalog(version) =>
         {
@@ -2322,10 +2401,10 @@ fn invoke_with_handlers(input: &[u8], handlers: &MethodHandlers) -> String {
                 ContractError::unsupported("Catalog methods require contractVersion 1.1 or newer"),
             )
         }
-        "catalogHome" => respond(version, method, params, handlers.catalog_home),
-        "catalogAlbum" => respond(version, method, params, handlers.catalog_album),
-        "catalogArtist" => respond(version, method, params, handlers.catalog_artist),
-        "catalogPlaylist" => respond(version, method, params, handlers.catalog_playlist),
+        "catalogHome" => respond(version, method, params, catalog::handle_catalog_home),
+        "catalogAlbum" => respond(version, method, params, catalog::handle_catalog_album),
+        "catalogArtist" => respond(version, method, params, catalog::handle_catalog_artist),
+        "catalogPlaylist" => respond(version, method, params, catalog::handle_catalog_playlist),
         _ => err_json(
             version,
             ContractError::unsupported("Method is not supported by org.vehicoule.ytm"),
@@ -2333,68 +2412,9 @@ fn invoke_with_handlers(input: &[u8], handlers: &MethodHandlers) -> String {
     })
 }
 
-#[cfg(test)]
-fn invoke_with_dispatch_test(input: &[u8]) -> String {
-    use vehicoule_contract::{
-        CatalogAlbumInput, CatalogAlbumOutput, CatalogArtistInput, CatalogArtistOutput,
-        CatalogHomeInput, CatalogHomeOutput, CatalogPlaylistInput, CatalogPlaylistOutput,
-    };
-
-    const TEST_HANDLERS: MethodHandlers = MethodHandlers {
-        candidates: |inp: CandidatesInput| {
-            validate_candidates_input(&inp)?;
-            Err::<CandidatesOutput, _>(ContractError::transient("unreachable"))
-        },
-        resolve: |inp: ResolveInput| {
-            let vid = inp.provider_id.trim();
-            if !is_video_id(vid) {
-                return Err(ContractError::unsupported(
-                    "providerId is not a YouTube video ID",
-                ));
-            }
-            if let Some(preferred) = inp.preferred_client.as_deref() {
-                let _ = Client::parse(preferred)?;
-            }
-            Err::<ResolveOutput, _>(ContractError::transient("unreachable"))
-        },
-        lyrics_search: |inp: LyricsSearchInput| {
-            let _ = validate_lyrics_search_input(&inp)?;
-            Err::<LyricsSearchOutput, _>(ContractError::transient("unreachable"))
-        },
-        search: |inp: SearchInput| {
-            let _ = validate_search_input(&inp)?;
-            Err::<SearchOutput, _>(ContractError::transient("unreachable"))
-        },
-        warm_up: |_inp: WarmUpInput| {
-            Ok(WarmUpOutput {
-                warmed: true,
-                cached: true,
-            })
-        },
-        catalog_home: |inp: CatalogHomeInput| {
-            let _ = catalog::validate_catalog_home_input(&inp)?;
-            Err::<CatalogHomeOutput, _>(ContractError::transient("unreachable"))
-        },
-        catalog_album: |inp: CatalogAlbumInput| {
-            let _ = catalog::validate_catalog_album_input(&inp)?;
-            Err::<CatalogAlbumOutput, _>(ContractError::transient("unreachable"))
-        },
-        catalog_artist: |inp: CatalogArtistInput| {
-            let _ = catalog::validate_catalog_artist_input(&inp)?;
-            Err::<CatalogArtistOutput, _>(ContractError::transient("unreachable"))
-        },
-        catalog_playlist: |inp: CatalogPlaylistInput| {
-            let _ = catalog::validate_catalog_playlist_input(&inp)?;
-            Err::<CatalogPlaylistOutput, _>(ContractError::transient("unreachable"))
-        },
-    };
-
-    invoke_with_handlers(input, &TEST_HANDLERS)
-}
-
 #[plugin_fn]
 pub fn vehicoule_invoke(input: Vec<u8>) -> FnResult<String> {
-    Ok(invoke_with_handlers(&input, &PROD_HANDLERS))
+    Ok(invoke_dispatch(&input))
 }
 
 #[cfg(test)]
@@ -3229,12 +3249,14 @@ mod tests {
             Some(("fr", "FR"))
         );
 
-        // Pre-network validation via invoke_bytes (incl. verificationOnly empty inputs, limits, search nulls).
+        // Pre-network validation via real production dispatch + handlers (must issue zero HTTP requests).
         for req in [
             r#"{"contractVersion":"1.0","method":"candidates","params":{"title":"","artists":["PNL"],"verificationOnly":true}}"#,
             r#"{"contractVersion":"1.0","method":"candidates","params":{"title":"Chang","artists":[],"verificationOnly":true}}"#,
             r#"{"contractVersion":"1.0","method":"candidates","params":{"title":"Chang","artists":["PNL"],"limit":0}}"#,
             r#"{"contractVersion":"1.0","method":"candidates","params":{"title":"Chang","artists":["PNL"],"limit":51}}"#,
+            r#"{"contractVersion":"1.0","method":"resolve","params":{"providerId":"not_a_vid"}}"#,
+            r#"{"contractVersion":"1.0","method":"resolve","params":{"providerId":"dQw4w9WgXcQ","preferredClient":"BOGUS"}}"#,
             r#"{"contractVersion":"1.0","method":"search","params":{"query":"q","universe":null}}"#,
             r#"{"contractVersion":"1.0","method":"search","params":{"query":"q","kind":null}}"#,
             r#"{"contractVersion":"1.0","method":"search","params":{"query":"q","limit":51}}"#,
@@ -3242,17 +3264,23 @@ mod tests {
             r#"{"contractVersion":"1.0","method":"lyricsSearch","params":{"lyricQuery":"x","limit":0}}"#,
             r#"{"contractVersion":"1.0","method":"manifest","params":null}"#,
         ] {
-            let env: serde_json::Value =
-                serde_json::from_str(&invoke_with_dispatch_test(req.as_bytes())).unwrap();
+            let (raw, calls) = test_http::deny_all_http(|| invoke_dispatch(req.as_bytes()));
+            let env: serde_json::Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(env["ok"], false, "expected error for {req}");
             assert_eq!(env["error"]["code"], "unsupported_format", "req={req}");
+            assert!(
+                calls.is_empty(),
+                "invalid input must issue zero HTTP requests for {req}, got {}",
+                calls.len()
+            );
         }
-        let m: serde_json::Value = serde_json::from_str(&invoke_with_dispatch_test(
-            br#"{"contractVersion":"1.0","method":"manifest","params":{}}"#,
-        ))
-        .unwrap();
+        let (raw_m, calls_m) = test_http::deny_all_http(|| {
+            invoke_dispatch(br#"{"contractVersion":"1.0","method":"manifest","params":{}}"#)
+        });
+        let m: serde_json::Value = serde_json::from_str(&raw_m).unwrap();
         assert_eq!(m["ok"], true);
         assert_eq!(m["result"]["id"], "org.vehicoule.ytm");
+        assert!(calls_m.is_empty());
     }
 
     #[test]
@@ -3292,20 +3320,22 @@ mod tests {
     fn dispatch_negotiates_1_0_and_1_1_rejects_1_2_and_validates_catalog_inputs() {
         for ver in ["1.0", "1.1"] {
             let req = format!(r#"{{"contractVersion":"{ver}","method":"manifest","params":{{}}}}"#);
-            let env: serde_json::Value =
-                serde_json::from_str(&invoke_with_dispatch_test(req.as_bytes())).unwrap();
+            let (raw, calls) = test_http::deny_all_http(|| invoke_dispatch(req.as_bytes()));
+            let env: serde_json::Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(env["ok"], true, "ver={ver}");
             assert_eq!(env["contractVersion"], ver);
             assert_eq!(env["result"]["contractVersion"], "1.1");
+            assert!(calls.is_empty());
         }
 
-        let rej: serde_json::Value = serde_json::from_str(&invoke_with_dispatch_test(
-            br#"{"contractVersion":"1.2","method":"manifest","params":{}}"#,
-        ))
-        .unwrap();
+        let (raw_rej, calls_rej) = test_http::deny_all_http(|| {
+            invoke_dispatch(br#"{"contractVersion":"1.2","method":"manifest","params":{}}"#)
+        });
+        let rej: serde_json::Value = serde_json::from_str(&raw_rej).unwrap();
         assert_eq!(rej["ok"], false);
         assert_eq!(rej["contractVersion"], "1.0");
         assert_eq!(rej["error"]["code"], "unsupported_format");
+        assert!(calls_rej.is_empty());
 
         for req in [
             r#"{"contractVersion":"1.1","method":"catalogHome","params":{"universe":"books"}}"#,
@@ -3320,11 +3350,16 @@ mod tests {
             r#"{"contractVersion":"1.1","method":"catalogPlaylist","params":{"providerId":"not_a_playlist"}}"#,
             r#"{"contractVersion":"1.1","method":"catalogPlaylist","params":{"providerId":"PL1234","continuation":"bad\ntok"}}"#,
         ] {
-            let env: serde_json::Value =
-                serde_json::from_str(&invoke_with_dispatch_test(req.as_bytes())).unwrap();
+            let (raw, calls) = test_http::deny_all_http(|| invoke_dispatch(req.as_bytes()));
+            let env: serde_json::Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(env["ok"], false, "expected error for {req}");
             assert_eq!(env["contractVersion"], "1.1", "req={req}");
             assert_eq!(env["error"]["code"], "unsupported_format", "req={req}");
+            assert!(
+                calls.is_empty(),
+                "invalid catalog input must issue zero HTTP requests for {req}, got {}",
+                calls.len()
+            );
         }
     }
 
@@ -3438,25 +3473,130 @@ mod tests {
             r#"{"contractVersion":"1.0","method":"catalogArtist","params":{"providerId":"UC_kRDKYrUlrbtrSiyu5Tflg"}}"#,
             r#"{"contractVersion":"1.0","method":"catalogPlaylist","params":{"providerId":"PL1234567890"}}"#,
         ] {
-            let env: serde_json::Value =
-                serde_json::from_str(&invoke_with_dispatch_test(req.as_bytes())).unwrap();
+            let (raw, calls) = test_http::deny_all_http(|| invoke_dispatch(req.as_bytes()));
+            let env: serde_json::Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(env["ok"], false, "req={req}");
             assert_eq!(env["contractVersion"], "1.0", "req={req}");
             assert_eq!(env["error"]["code"], "unsupported_format", "req={req}");
+            assert!(
+                calls.is_empty(),
+                "1.0 version gate must reject before any HTTP request for {req}"
+            );
         }
     }
 
     #[test]
     fn dispatch_handles_warm_up_on_1_0_and_1_1() {
-        for ver in ["1.0", "1.1"] {
-            let req = format!(r#"{{"contractVersion":"{ver}","method":"warmUp","params":{{}}}}"#);
-            let env: serde_json::Value =
-                serde_json::from_str(&invoke_with_dispatch_test(req.as_bytes())).unwrap();
-            assert_eq!(env["ok"], true, "ver={ver}");
-            assert_eq!(env["contractVersion"], ver);
-            assert_eq!(env["result"]["warmed"], true);
-            assert_eq!(env["result"]["cached"], true);
+        let ((env_10, env_11), calls) = test_http::with_mock_http(
+            |req, body| {
+                assert_eq!(req.url, "https://www.youtube.com/sw.js_data");
+                assert_eq!(req.method.as_deref(), Some("GET"));
+                assert!(body.is_none());
+                Ok(HttpReply {
+                    status_code: 200,
+                    headers: HashMap::new(),
+                    body: sw_js_data_with_token("CgtWarmUpToken1234567890"),
+                })
+            },
+            || {
+                let first: serde_json::Value = serde_json::from_str(&invoke_dispatch(
+                    br#"{"contractVersion":"1.0","method":"warmUp","params":{}}"#,
+                ))
+                .unwrap();
+                let second: serde_json::Value = serde_json::from_str(&invoke_dispatch(
+                    br#"{"contractVersion":"1.1","method":"warmUp","params":{}}"#,
+                ))
+                .unwrap();
+                (first, second)
+            },
+        );
+        assert_eq!(env_10["ok"], true);
+        assert_eq!(env_10["contractVersion"], "1.0");
+        assert_eq!(env_10["result"]["warmed"], true);
+        assert_eq!(env_10["result"]["cached"], false);
+        assert_eq!(env_11["ok"], true);
+        assert_eq!(env_11["contractVersion"], "1.1");
+        assert_eq!(env_11["result"]["warmed"], true);
+        assert_eq!(env_11["result"]["cached"], true);
+        assert_eq!(
+            calls.len(),
+            1,
+            "visitor data should be fetched once and cached"
+        );
+    }
+
+    #[test]
+    fn dispatch_exercises_real_catalog_handlers_with_recorded_fixtures() {
+        let fixtures_raw = include_str!("../../../conformance/fixtures/ytm/recorded.json");
+        let fixtures: serde_json::Value = serde_json::from_str(fixtures_raw).unwrap();
+        let exchanges = fixtures["exchanges"].as_array().unwrap().clone();
+
+        let (results, calls) = test_http::with_mock_http(
+            move |req, body| {
+                let body_str = body.unwrap_or("");
+                let matched = exchanges.iter().find(|ex| {
+                    let url_ok = ex["url"].as_str() == Some(req.url.as_str());
+                    let method_ok = ex["method"].as_str() == req.method.as_deref();
+                    let body_contains_ok = ex["bodyContains"]
+                        .as_array()
+                        .map(|needles| {
+                            needles
+                                .iter()
+                                .all(|n| n.as_str().is_some_and(|s| body_str.contains(s)))
+                        })
+                        .unwrap_or(true);
+                    url_ok && method_ok && body_contains_ok
+                });
+                let ex = matched.unwrap_or_else(|| {
+                    panic!(
+                        "no recorded fixture matched {} {} body={body_str}",
+                        req.method.as_deref().unwrap_or(""),
+                        req.url
+                    )
+                });
+                Ok(HttpReply {
+                    status_code: ex["statusCode"].as_u64().unwrap_or(200) as u16,
+                    headers: HashMap::new(),
+                    body: ex["body"].as_str().unwrap_or("").as_bytes().to_vec(),
+                })
+            },
+            || {
+                let reqs = [
+                    r#"{"contractVersion":"1.1","method":"catalogHome","params":{"universe":"music"}}"#,
+                    r#"{"contractVersion":"1.1","method":"catalogAlbum","params":{"providerId":"MPREb_ram123456"}}"#,
+                    r#"{"contractVersion":"1.1","method":"catalogArtist","params":{"providerId":"UC_kRDKYrUlrbtrSiyu5Tflg"}}"#,
+                    r#"{"contractVersion":"1.1","method":"catalogPlaylist","params":{"providerId":"PL1234567890"}}"#,
+                ];
+                reqs.into_iter()
+                    .map(|r| {
+                        serde_json::from_str::<serde_json::Value>(&invoke_dispatch(r.as_bytes()))
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            },
+        );
+
+        assert_eq!(calls.len(), 4);
+        for (i, env) in results.iter().enumerate() {
+            assert_eq!(env["ok"], true, "catalog call #{i} failed: {env}");
+            assert_eq!(env["contractVersion"], "1.1");
         }
+        assert!(!results[0]["result"]["shelves"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(!results[1]["result"]["tracks"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(!results[2]["result"]["topTracks"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(!results[3]["result"]["tracks"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

@@ -123,6 +123,7 @@ pub fn probe_config_and_error(
 ) -> FnResult<Json<ConfigProbeOutput>> {
     let val = config::get(&input.key)?;
     let msg = Memory::from_bytes("probe-err")?;
+    // SAFETY: `msg.offset()` is a live Extism host block allocated above; `error_set(0)` clears it.
     unsafe {
         error_set(msg.offset());
         let got = error_get();
@@ -138,9 +139,11 @@ pub fn probe_config_and_error(
 /// Conformance-only probe: exercises `get_log_level` and `log_{trace,debug,info,warn,error}`.
 #[plugin_fn]
 pub fn probe_log(Json(input): Json<LogProbeInput>) -> FnResult<String> {
+    // SAFETY: `get_log_level` is a stateless Extism host import taking no pointers.
     let level = unsafe { get_log_level() };
     let mem = Memory::from_bytes(input.message.as_bytes())?;
     for i in 0..input.count {
+        // SAFETY: `mem.offset()` points to a valid Extism host memory block for this call.
         unsafe {
             match i % 5 {
                 0 => log_trace(mem.offset()),
@@ -164,6 +167,7 @@ pub fn probe_big_output(Json(input): Json<BigOutputInput>) -> FnResult<Vec<u8>> 
 #[plugin_fn]
 pub fn probe_alloc_hog(Json(input): Json<AllocHogInput>) -> FnResult<String> {
     for _ in 0..input.count {
+        // SAFETY: `alloc` is an Extism host import that enforces allocation quotas in the host.
         unsafe {
             std::hint::black_box(alloc(input.bytes as u64));
         }

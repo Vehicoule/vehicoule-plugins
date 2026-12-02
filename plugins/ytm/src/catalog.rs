@@ -1,4 +1,4 @@
-use extism_pdk::{http, HttpRequest};
+use extism_pdk::HttpRequest;
 use serde::{Deserialize, Serialize};
 use vehicoule_contract::{
     bounded_string, bounded_vec, check_len, CatalogAlbumInput, CatalogAlbumOutput,
@@ -228,10 +228,9 @@ fn innertube_browse(
         .with_header("X-Youtube-Client-Version", WEB_REMIX_VERSION)
         .with_header("User-Agent", SAFARI_UA);
 
-    let resp = http::request::<String>(&req, Some(body_str))
-        .map_err(|_| ContractError::transient("HTTP error during catalog browse"))?;
-    map_http_status(resp.status_code(), resp.headers(), "catalog")?;
-    Ok(resp.body())
+    let resp = crate::send_http(&req, Some(body_str), "HTTP error during catalog browse")?;
+    map_http_status(resp.status_code, &resp.headers, "catalog")?;
+    Ok(resp.body)
 }
 
 // --- Bounded InnerTube Browse Response Models ---

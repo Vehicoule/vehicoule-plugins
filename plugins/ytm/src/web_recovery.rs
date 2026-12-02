@@ -1,4 +1,4 @@
-use extism_pdk::{http, HttpRequest};
+use extism_pdk::HttpRequest;
 use serde::{Deserialize, Serialize};
 use vehicoule_contract::{
     bounded_string, bounded_vec, check_len, check_limit, CandidatesInput, ContractError,
@@ -119,16 +119,17 @@ pub(super) fn search(input: &CandidatesInput) -> Result<Vec<TrackCandidate>, Con
         for (k, v) in headers {
             request = request.with_header(*k, *v);
         }
-        let response = http::request(&request, Some(body))
-            .map_err(|_| ContractError::transient("HTTP error during web recovery search"))?;
+        let response = crate::send_http(
+            &request,
+            Some(body),
+            "HTTP error during web recovery search",
+        )?;
         map_http_status(
-            response.status_code(),
-            response.headers(),
+            response.status_code,
+            &response.headers,
             "web recovery search",
         )?;
-        // The headers are read in place and the body is loaded once, then borrowed by the parser.
-        let response_body = response.body();
-        parse_results(&response_body, input, artist)
+        parse_results(&response.body, input, artist)
     })
 }
 

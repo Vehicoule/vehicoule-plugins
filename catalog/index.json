@@ -4,9 +4,9 @@
     "schemaVersion": 1,
     "repository": "vehicoule-plugins",
     "channel": "team",
-    "revision": 7,
-    "generatedAt": "2026-11-26T02:23:46Z",
-    "expires": "2026-12-26T02:23:46Z",
+    "revision": 8,
+    "generatedAt": "2026-12-01T23:49:16Z",
+    "expires": "2026-12-31T23:49:16Z",
     "keysVersion": 1,
     "keysDigest": "b743c2afe31a33adb295e829cc530302965118f42f29ebc86660024d3eb40203",
     "plugins": [
@@ -50,8 +50,8 @@
       {
         "id": "org.vehicoule.ytm",
         "name": "YouTube Music",
-        "version": "0.3.8",
-        "contractVersion": "1.0",
+        "version": "0.4.0",
+        "contractVersion": "1.1",
         "minHostVersion": "0.1.0",
         "universes": [
           "music"
@@ -60,11 +60,16 @@
           "candidates",
           "resolve-stream",
           "lyrics-search",
-          "search"
+          "search",
+          "catalog"
         ],
         "allowlist": [
           "*.youtube.com",
-          "*.googlevideo.com"
+          "*.googlevideo.com",
+          "lh3.googleusercontent.com",
+          "yt3.googleusercontent.com",
+          "yt3.ggpht.com",
+          "*.ytimg.com"
         ],
         "requiredHostImports": [
           "extism:host/env/alloc",
@@ -84,9 +89,9 @@
           "extism:host/env/http_status_code",
           "extism:host/env/http_headers"
         ],
-        "sha256": "0639487379143fdf685dd50c250773a641d49c87a45ceb7be94138b07de90b14",
-        "size": 312003,
-        "url": "dist/org.vehicoule.ytm-0.3.8.wasm"
+        "sha256": "3225be6abf469be6e075cb097166cc3c3cc8ec914e63090427ffc9e82e68790d",
+        "size": 474522,
+        "url": "dist/org.vehicoule.ytm-0.4.0.wasm"
       }
     ],
     "revoked": []
@@ -95,7 +100,7 @@
     {
       "keyId": "09ae9f17f6abf9f3",
       "alg": "ed25519",
-      "sig": "32YlRXYkzAaRyQOGdTRx/4uJ7BLlgSIum4eOk1ZtqSSOAF5XAw0J9AIIRTlzKKyiof37cUm3YRB7KcYQGkNOAA=="
+      "sig": "Sx/Lt5RAUq7eLLxlufddIRFo3FAef6kZOHDy3TESweKkU8HgyE/d4F0nWEb/679CWGIYK7WB1FSnQA24zZWnAg=="
     }
   ]
 }

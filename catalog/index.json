@@ -4,9 +4,9 @@
     "schemaVersion": 1,
     "repository": "vehicoule-plugins",
     "channel": "team",
-    "revision": 8,
-    "generatedAt": "2026-12-01T23:49:16Z",
-    "expires": "2026-12-31T23:49:16Z",
+    "revision": 9,
+    "generatedAt": "2026-12-22T23:10:46Z",
+    "expires": "2027-01-21T23:10:46Z",
     "keysVersion": 1,
     "keysDigest": "b743c2afe31a33adb295e829cc530302965118f42f29ebc86660024d3eb40203",
     "plugins": [
@@ -50,7 +50,7 @@
       {
         "id": "org.vehicoule.ytm",
         "name": "YouTube Music",
-        "version": "0.4.0",
+        "version": "0.4.1",
         "contractVersion": "1.1",
         "minHostVersion": "0.1.0",
         "universes": [
@@ -89,9 +89,9 @@
           "extism:host/env/http_status_code",
           "extism:host/env/http_headers"
         ],
-        "sha256": "3225be6abf469be6e075cb097166cc3c3cc8ec914e63090427ffc9e82e68790d",
-        "size": 474522,
-        "url": "dist/org.vehicoule.ytm-0.4.0.wasm"
+        "sha256": "d57b587a404e45a98353f55b837d8c9ecbf90d94b2fa4e89b9934b30a1a1c14a",
+        "size": 475661,
+        "url": "dist/org.vehicoule.ytm-0.4.1.wasm"
       }
     ],
     "revoked": []
@@ -100,7 +100,7 @@
     {
       "keyId": "09ae9f17f6abf9f3",
       "alg": "ed25519",
-      "sig": "Sx/Lt5RAUq7eLLxlufddIRFo3FAef6kZOHDy3TESweKkU8HgyE/d4F0nWEb/679CWGIYK7WB1FSnQA24zZWnAg=="
+      "sig": "FXF9rLdW4qPaBPaeR/HshphiVtha6NVYPzMSOxu6iLhsV8OBIkCn43K9AMPgNkQqcNvVIJ/99py5J8VbfR2IBg=="
     }
   ]
 }

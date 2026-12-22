@@ -1,7 +1,7 @@
 {
   "id": "org.vehicoule.ytm",
   "name": "YouTube Music",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "YouTube Music catalog browsing, playback candidates, stream resolution (visionOS / android_vr), and lyric-line search.",
   "license": "MIT",
   "contractVersion": "1.1",

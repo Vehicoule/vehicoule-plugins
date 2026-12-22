@@ -2075,7 +2075,7 @@ mod tests {
         assert_eq!(s0.items[0].explicit, Some(true));
         assert_eq!(
             s0.items[0].artwork_url.as_deref(),
-            Some("https://lh3.googleusercontent.com/ram=w544-h544-l90-rj")
+            Some("https://lh3.googleusercontent.com/ram=w1200-h1200-l90-rj")
         );
 
         assert_eq!(s0.items[1].provider_id, "UC_kRDKYrUlrbtrSiyu5Tflg");
@@ -2096,7 +2096,7 @@ mod tests {
         );
         assert_eq!(
             s1.items[0].artwork_url.as_deref(),
-            Some("https://lh3.googleusercontent.com/queen=w544-h544-l90-rj")
+            Some("https://lh3.googleusercontent.com/queen=w1200-h1200-l90-rj")
         );
     }
 
@@ -2271,7 +2271,7 @@ mod tests {
         assert_eq!(out.year, Some(2013));
         assert_eq!(
             out.artwork_url.as_deref(),
-            Some("https://lh3.googleusercontent.com/cover=w544-h544-l90-rj")
+            Some("https://lh3.googleusercontent.com/cover=w1200-h1200-l90-rj")
         );
         assert_eq!(
             out.description.as_deref(),
@@ -2368,7 +2368,7 @@ mod tests {
         assert_eq!(out2.artists, vec!["Daft Punk"]);
         assert_eq!(
             out2.artwork_url.as_deref(),
-            Some("https://lh3.googleusercontent.com/disc=w544-h544-l90-rj")
+            Some("https://lh3.googleusercontent.com/disc=w1200-h1200-l90-rj")
         );
         assert_eq!(out2.tracks.len(), 1);
         assert_eq!(out2.tracks[0].duration_ms, Some(320_000));

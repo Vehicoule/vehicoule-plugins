@@ -641,26 +641,75 @@ fn extract_edition_hints(
     hints
 }
 
-/// Normalizes a Google CDN artwork URL (`lh3.googleusercontent.com`) to a crisp 544x544 square
-/// while leaving other valid HTTPS thumbnail URLs intact.
+const TARGET_ARTWORK_PX: u32 = 1200;
+
+const GOOGLE_ARTWORK_HOSTS: [&str; 3] = [
+    "https://lh3.googleusercontent.com/",
+    "https://yt3.googleusercontent.com/",
+    "https://yt3.ggpht.com/",
+];
+
+/// Normalizes Google CDN artwork URLs (`lh3.googleusercontent.com`,
+/// `yt3.googleusercontent.com`, `yt3.ggpht.com`) up to 1200x1200 while
+/// preserving portrait smart-crop (`-p-`), avatar flags (`=s1200-c-k-...`),
+/// and existing >= 1200px dimensions (never downscaling banners). Other valid
+/// HTTPS thumbnail URLs (such as `i.ytimg.com`) are returned intact.
 fn normalize_artwork_url(url: &str) -> Option<String> {
     let trimmed = url.trim();
     if !trimmed.starts_with("https://") || trimmed.len() > MAX_URL_BYTES {
         return None;
     }
-    if let Some(rest) = trimmed.strip_prefix("https://lh3.googleusercontent.com/") {
-        if let Some((base, params)) = rest.rsplit_once('=') {
-            if !base.is_empty()
-                && (params.starts_with('w') || params.starts_with('s'))
-                && params
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            {
-                return Some(format!(
-                    "https://lh3.googleusercontent.com/{base}=w544-h544-l90-rj"
-                ));
+    for prefix in GOOGLE_ARTWORK_HOSTS {
+        let Some(rest) = trimmed.strip_prefix(prefix) else {
+            continue;
+        };
+        let Some((base, params)) = rest.rsplit_once('=') else {
+            break;
+        };
+        if base.is_empty()
+            || !params
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            break;
+        }
+        if params.starts_with('w') {
+            let mut max_dim: u32 = 0;
+            let mut smart_crop = false;
+            for token in params.split('-') {
+                if token == "p" {
+                    smart_crop = true;
+                } else if let Some(val) =
+                    token.strip_prefix('w').or_else(|| token.strip_prefix('h'))
+                {
+                    if let Ok(n) = val.parse::<u32>() {
+                        max_dim = max_dim.max(n);
+                    }
+                }
+            }
+            if max_dim >= TARGET_ARTWORK_PX {
+                return Some(trimmed.to_string());
+            }
+            let normalized = if smart_crop {
+                format!("{prefix}{base}=w{TARGET_ARTWORK_PX}-h{TARGET_ARTWORK_PX}-p-l90-rj")
+            } else {
+                format!("{prefix}{base}=w{TARGET_ARTWORK_PX}-h{TARGET_ARTWORK_PX}-l90-rj")
+            };
+            return Some(normalized);
+        }
+        if let Some(after_s) = params.strip_prefix('s') {
+            let digits_end = after_s.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits_end > 0 {
+                if let Ok(n) = after_s[..digits_end].parse::<u32>() {
+                    if n >= TARGET_ARTWORK_PX {
+                        return Some(trimmed.to_string());
+                    }
+                    let tail = &after_s[digits_end..];
+                    return Some(format!("{prefix}{base}=s{TARGET_ARTWORK_PX}{tail}"));
+                }
             }
         }
+        break;
     }
     Some(trimmed.to_string())
 }
@@ -3307,7 +3356,30 @@ mod tests {
         let cand = parse_music_item(item, SearchKind::Songs).unwrap();
         assert_eq!(
             cand.artwork_url.as_deref(),
-            Some("https://lh3.googleusercontent.com/abc123=w544-h544-l90-rj")
+            Some("https://lh3.googleusercontent.com/abc123=w1200-h1200-l90-rj")
+        );
+        assert_eq!(
+            normalize_artwork_url("https://yt3.googleusercontent.com/xyz789=w120-h120-l90-rj")
+                .as_deref(),
+            Some("https://yt3.googleusercontent.com/xyz789=w1200-h1200-l90-rj")
+        );
+        assert_eq!(
+            normalize_artwork_url("https://lh3.googleusercontent.com/port=w120-h120-p-l90-rj")
+                .as_deref(),
+            Some("https://lh3.googleusercontent.com/port=w1200-h1200-p-l90-rj")
+        );
+        assert_eq!(
+            normalize_artwork_url(
+                "https://yt3.ggpht.com/ytc/AIdro_k123=s176-c-k-c0x00ffffff-no-rj"
+            )
+            .as_deref(),
+            Some("https://yt3.ggpht.com/ytc/AIdro_k123=s1200-c-k-c0x00ffffff-no-rj")
+        );
+        // Never downscale banners already >= 1200px on either axis.
+        assert_eq!(
+            normalize_artwork_url("https://lh3.googleusercontent.com/banner=w1500-h844-l90-rj")
+                .as_deref(),
+            Some("https://lh3.googleusercontent.com/banner=w1500-h844-l90-rj")
         );
         assert_eq!(
             normalize_artwork_url("https://i.ytimg.com/vi/BSTsnWoslP4/hqdefault.jpg").as_deref(),
